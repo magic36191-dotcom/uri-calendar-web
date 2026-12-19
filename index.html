@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F7F7F5">
+<title>우리집 캘린더</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  :root { --ground:#F7F7F5; --ink:#1C1C1A; --muted:#5C5C57; --blue:#2563EB; --red:#B91C1C; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--ground); color: var(--ink); font-family: 'Noto Sans KR', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+  main { max-width: 560px; margin: 0 auto; min-height: 100vh; padding-bottom: 120px; }
+  header { display: flex; align-items: center; gap: 4px; padding: 16px 8px 8px 20px; padding-top: max(16px, env(safe-area-inset-top)); }
+  header .t { flex: 1; min-width: 0; }
+  header .range { font-size: 13px; color: var(--muted); }
+  header h1 { margin: 0; font-size: 24px; font-weight: 700; }
+  .icon-btn { width: 44px; height: 44px; border: 0; background: none; border-radius: 22px; display: grid; place-items: center; color: var(--ink); cursor: pointer; }
+  .icon-btn:active { background: #EAEAE6; }
+  .text-btn { height: 36px; padding: 0 12px; border: 1px solid #D6D6D1; background: #fff; border-radius: 18px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 6px 20px 10px; font-size: 12px; color: #3F3F3B; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; display: inline-block; }
+  .banner { margin: 6px 20px; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 1.5; }
+  .banner.warn { background: #FFF7ED; color: #9A3412; }
+  .banner.err { background: #FEF2F2; color: #991B1B; }
+  .days { display: flex; flex-direction: column; gap: 14px; padding: 4px 20px; }
+  .day h2 { margin: 0 0 6px; font-size: 13px; font-weight: 700; }
+  .day.today h2 { color: var(--blue); }
+  .day.sun h2 { color: var(--red); }
+  .empty { font-size: 13px; color: #8A8A85; padding-left: 2px; }
+  .card { display: flex; background: #fff; border-radius: 12px; overflow: hidden; margin-bottom: 6px; }
+  .card .bar { width: 6px; flex-shrink: 0; }
+  .card .body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+  .card .main { flex: 1; min-width: 0; }
+  .card .title { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+  .card .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .chip { flex-shrink: 0; font-size: 12px; padding: 4px 8px; border-radius: 10px; background: #F1F1EE; color: #3F3F3B; }
+  .fabs { position: fixed; right: max(20px, calc(50% - 260px)); bottom: max(24px, env(safe-area-inset-bottom)); display: flex; gap: 10px; }
+  .fab { width: 56px; height: 56px; border-radius: 28px; border: 0; display: grid; place-items: center; box-shadow: 0 2px 10px rgba(0,0,0,.18); cursor: pointer; }
+  .fab.white { background: #fff; color: var(--ink); }
+  .fab.blue { background: var(--blue); color: #fff; }
+  .center { min-height: 80vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px; gap: 10px; }
+  .center h1 { font-size: 22px; margin: 0; }
+  .center p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .primary { margin-top: 12px; height: 48px; padding: 0 24px; border: 0; border-radius: 14px; background: var(--blue); color: #fff; font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
+  .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); background: #1C1C1A; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .loading { opacity: .5; }
+  @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+</style>
+</head>
+<body>
+<main id="app">
+  <div class="center"><p>불러오는 중…</p></div>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const KINDS = [
+    { key: 'us',   name: '우리', color: '#2563EB' },
+    { key: 'kid1', name: '첫째', color: '#EA580C' },
+    { key: 'kid2', name: '둘째', color: '#0F766E' },
+  ];
+  const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
+  const API = 'https://www.googleapis.com/calendar/v3';
+  const OWNER_RE = /\[\s*담당\s*:\s*(엄마|아빠|같이)\s*\]/;
+
+  const app = document.getElementById('app');
+  const state = {
+    token: null, tokenExp: 0, tokenClient: null,
+    weekStart: mondayOf(new Date()),
+    calendars: [], days: [], loading: false, error: null,
+  };
+
+  // ---------- 작은 도우미 ----------
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    del(k) { try { localStorage.removeItem(k); } catch {} },
+  };
+  function mondayOf(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const w = (x.getDay() + 6) % 7; x.setDate(x.getDate() - w); return x; }
+  function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+  function ymd(d) { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+  const DOW = ['일','월','화','수','목','금','토'];
+  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function timeLabel(d) { const h = d.getHours(), m = d.getMinutes(); return `${h < 12 ? '오전' : '오후'} ${((h + 11) % 12) + 1}:${String(m).padStart(2,'0')}`; }
+  function plainText(html) { const div = document.createElement('div'); div.innerHTML = String(html || '').replace(/<br\s*\/?>/gi, '\n'); return div.textContent || ''; }
+  let toastTimer;
+  function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200); }
+  const ICON = {
+    left: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    right: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+    refresh: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>',
+    mic: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+    plus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  };
+
+  // ---------- 구글 로그인 ----------
+  function initAuth() {
+    if (!window.google?.accounts?.oauth2) { setTimeout(initAuth, 200); return; }
+    if (!window.CONFIG?.clientId || window.CONFIG.clientId.startsWith('YOUR_')) {
+      renderMessage('설정이 아직 끝나지 않았어요', 'config.js에 구글 클라이언트 ID가 필요해요.'); return;
+    }
+    state.tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: window.CONFIG.clientId,
+      scope: SCOPES,
+      callback: onToken,
+      error_callback: (e) => { if (e?.type !== 'popup_closed') console.warn(e); renderLogin(); },
+    });
+    // 1시간 안에 다시 열면 저장해 둔 토큰을 그대로 쓴다.
+    const saved = Number(store.get('tokenExp') || 0);
+    if (store.get('token') && saved > Date.now()) onToken({ access_token: store.get('token'), expires_at: saved });
+    else renderLogin();
+  }
+  function requestToken() {
+    const hint = store.get('email') || undefined;
+    state.tokenClient.requestAccessToken({ prompt: store.get('signedIn') ? '' : 'consent', login_hint: hint });
+  }
+  async function onToken(resp) {
+    if (resp.error) { renderLogin(); return; }
+    state.token = resp.access_token;
+    state.tokenExp = resp.expires_at || Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000;
+    store.set('signedIn', '1'); store.set('token', state.token); store.set('tokenExp', String(state.tokenExp));
+    try { await loadCalendars(); } catch (e) { if (e.message !== 'reauth') renderMessage('캘린더를 불러오지 못했어요', e.message); return; }
+    await loadWeek();
+  }
+  async function api(path, params) {
+    if (!state.token || Date.now() > state.tokenExp) { expire(); throw new Error('reauth'); }
+    const url = new URL(API + path);
+    Object.entries(params || {}).forEach(([k, v]) => url.searchParams.set(k, v));
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + state.token } });
+    if (r.status === 401) { expire(); throw new Error('reauth'); }
+    if (!r.ok) throw new Error(`구글 캘린더 응답 오류 (${r.status})`);
+    return r.json();
+  }
+
+  function expire() { state.token = null; store.del('token'); store.del('tokenExp'); renderLogin(); }
+
+  // ---------- 데이터 ----------
+  async function loadCalendars() {
+    const res = await api('/users/me/calendarList', { maxResults: 250 });
+    const items = res.items || [];
+    const primary = items.find(c => c.primary);
+    if (primary) store.set('email', primary.id);
+    state.calendars = KINDS.map(k => {
+      const c = items.find(c => (c.summaryOverride || c.summary || '').trim() === k.name);
+      return c ? { ...k, id: c.id, label: c.summaryOverride || c.summary } : null;
+    }).filter(Boolean);
+  }
+  async function loadWeek() {
+    state.loading = true; state.error = null; render();
+    try {
+      const start = state.weekStart, end = addDays(start, 7);
+      const lists = await Promise.all(state.calendars.map(cal =>
+        api(`/calendars/${encodeURIComponent(cal.id)}/events`, {
+          timeMin: start.toISOString(), timeMax: end.toISOString(),
+          singleEvents: 'true', orderBy: 'startTime', maxResults: 250,
+        }).then(r => (r.items || []).filter(e => e.status !== 'cancelled').map(e => toEvent(e, cal)))
+      ));
+      const events = lists.flat().sort((a, b) => (b.allDay - a.allDay) || (a.start - b.start));
+      state.days = Array.from({ length: 7 }, (_, i) => {
+        const d = addDays(start, i);
+        return { date: d, events: events.filter(e => sameDay(e.start, d)) };
+      });
+      state.loadedAt = Date.now();
+    } catch (e) {
+      if (e.message !== 'reauth') state.error = e.message || String(e);
+    }
+    state.loading = false; render();
+  }
+  function toEvent(e, cal) {
+    const allDay = !!e.start?.date;
+    const start = allDay ? new Date(e.start.date + 'T00:00:00') : new Date(e.start.dateTime);
+    const desc = plainText(e.description);
+    const m = desc.match(OWNER_RE);
+    return { id: e.id, title: e.summary || '(제목 없음)', start, allDay, cal, owner: m ? m[1] : null, link: e.htmlLink };
+  }
+
+  // ---------- 화면 ----------
+  function renderMessage(title, body) {
+    app.innerHTML = `<div class="center"><h1>${esc(title)}</h1><p>${esc(body)}</p></div>`;
+  }
+  function renderLogin() {
+    app.innerHTML = `<div class="center">
+      <img src="icon-192.png" width="72" height="72" alt="" style="border-radius:18px">
+      <h1>우리집 캘린더</h1>
+      <p>${store.get('signedIn') ? '보안을 위해 1시간마다 한 번 눌러 다시 연결해요.<br>' : ''}구글 계정으로 로그인하면 공유 캘린더<br>'우리 · 첫째 · 둘째' 일정을 보여드려요.</p>
+      <button class="primary" id="login">${store.get('signedIn') ? '다시 연결' : '구글로 로그인'}</button>
+    </div>`;
+    document.getElementById('login').onclick = () => requestToken();
+  }
+  function render() {
+    if (!state.token) return;
+    const s = state.weekStart, e = addDays(s, 6), now = new Date();
+    const thisWeek = now >= s && now < addDays(s, 7);
+    const missing = KINDS.filter(k => !state.calendars.some(c => c.key === k.key));
+    let html = `<header>
+      <div class="t">
+        <div class="range">${s.getMonth()+1}/${s.getDate()} – ${e.getMonth()+1}/${e.getDate()}</div>
+        <h1>${thisWeek ? '이번 주' : `${s.getFullYear()}년 ${s.getMonth()+1}월`}</h1>
+      </div>
+      ${thisWeek ? '' : '<button class="text-btn" id="today">오늘</button>'}
+      <button class="icon-btn" id="reload" aria-label="새로고침">${ICON.refresh}</button>
+      <button class="icon-btn" id="prev" aria-label="지난 주">${ICON.left}</button>
+      <button class="icon-btn" id="next" aria-label="다음 주">${ICON.right}</button>
+    </header>
+    <div class="legend">${state.calendars.map(c => `<span><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</span>`).join('')}</div>`;
+    if (missing.length) html += `<div class="banner warn">구글 캘린더에서 ${missing.map(k => `'${k.name}'`).join(', ')} 캘린더를 찾지 못했어요. 공유 초대를 수락했는지 확인해 주세요.</div>`;
+    if (state.error) html += `<div class="banner err">${esc(state.error)}</div>`;
+    html += `<div class="days ${state.loading ? 'loading' : ''}">` + state.days.map(d => {
+      const cls = sameDay(d.date, now) ? 'today' : (d.date.getDay() === 0 ? 'sun' : '');
+      const label = `${sameDay(d.date, now) ? '오늘 · ' : ''}${d.date.getMonth()+1}월 ${d.date.getDate()}일 (${DOW[d.date.getDay()]})`;
+      const body = d.events.length ? d.events.map(ev => `
+        <div class="card">
+          <div class="bar" style="background:${ev.cal.color}"></div>
+          <div class="body">
+            <div class="main">
+              <div class="title">${esc(ev.title)}</div>
+              <div class="meta">${ev.allDay ? '하루 종일' : timeLabel(ev.start)} · ${esc(ev.cal.label)}</div>
+            </div>
+            ${ev.owner ? `<span class="chip">담당 ${esc(ev.owner)}</span>` : ''}
+          </div>
+        </div>`).join('') : '<div class="empty">일정 없음</div>';
+      return `<section class="day ${cls}"><h2>${label}</h2>${body}</section>`;
+    }).join('') + '</div>';
+    html += `<div class="fabs">
+      <button class="fab white" id="mic" aria-label="음성으로 등록">${ICON.mic}</button>
+      <button class="fab blue" id="add" aria-label="일정 추가">${ICON.plus}</button>
+    </div>`;
+    app.innerHTML = html;
+    const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+    on('prev', () => { state.weekStart = addDays(state.weekStart, -7); loadWeek(); });
+    on('next', () => { state.weekStart = addDays(state.weekStart, 7); loadWeek(); });
+    on('today', () => { state.weekStart = mondayOf(new Date()); loadWeek(); });
+    on('reload', () => loadWeek());
+    on('mic', () => toast('음성 등록은 다음 단계에서 열려요'));
+    on('add', () => toast('빠른 등록은 다음 단계에서 열려요'));
+  }
+
+  // 앱으로 돌아오면, 그리고 1분마다 새로 읽기 (배우자가 추가한 일정 반영)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.token && Date.now() - (state.loadedAt || 0) > 30000) loadWeek();
+  });
+  setInterval(() => { if (document.visibilityState === 'visible' && state.token) loadWeek(); }, 60000);
+
+  initAuth();
+})();
+</script>
+</body>
+</html>
