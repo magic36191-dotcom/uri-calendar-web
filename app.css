@@ -106,3 +106,4 @@ header h1 { margin: 0; font-size: 24px; font-weight: 700; white-space: nowrap; }
 .toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); background: #1C1C1A; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 30; max-width: 90vw; }
 .toast.show { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+.sheet .day h2 { font-size: 13px; }

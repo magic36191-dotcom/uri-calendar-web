@@ -61,6 +61,7 @@
     right: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
     refresh: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>',
     gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+    search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     mic: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
     plus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   };
@@ -134,6 +135,7 @@
   let loadSeq = 0;
   async function loadRange() {
     const seq = ++loadSeq;
+    searchCache = null;
     state.loading = true; state.error = null; render();
     try {
       const [from, to] = viewRange();
@@ -198,6 +200,7 @@
     const missing = KINDS.filter(k => !state.calendars.some(c => c.key === k.key));
     let html = `<header>
       <div class="t"><div class="range">${esc(h.range)}</div><h1>${esc(h.title)}</h1></div>
+      <button class="icon-btn" id="search" aria-label="일정 검색">${ICON.search}</button>
       <button class="icon-btn" id="reload" aria-label="새로고침">${ICON.refresh}</button>
       <button class="icon-btn" id="settings" aria-label="설정">${ICON.gear}</button>
       <button class="icon-btn" id="prev" aria-label="이전">${ICON.left}</button>
@@ -300,6 +303,7 @@
     on('today', () => { state.anchor = new Date(); state.selDay = startOfDay(new Date()); loadRange(); });
     on('reload', () => loadRange());
     on('settings', openSettings);
+    on('search', openSearch);
     on('add', () => openEditor(null, { day: state.view === 'month' ? state.selDay : null }));
     on('mic', () => openEditor(null, { day: state.view === 'month' ? state.selDay : null, listen: true }));
     app.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
@@ -503,6 +507,100 @@
     };
   }
 
+  // ================= 검색 =================
+  // 지난 5년 ~ 앞으로 1년 일정을 한 번 받아 두고, 글자 일부만 맞아도 찾는다 (한국어 부분 검색).
+  let searchCache = null;
+  async function loadSearchPool() {
+    if (searchCache) return searchCache;
+    const now = new Date();
+    const from = new Date(now.getFullYear() - 5, 0, 1), to = new Date(now.getFullYear() + 1, now.getMonth() + 1, 1);
+    const lists = await Promise.all(state.calendars.map(cal =>
+      listAll(cal.id, from, to).then(items => items.filter(e => e.status !== 'cancelled').map(e => toEvent(e, cal)))
+    ));
+    searchCache = lists.flat();
+    return searchCache;
+  }
+  function norm(t) { return String(t || '').toLowerCase().replace(/\s+/g, ''); }
+
+  function openSearch() {
+    const f = { q: store.get('lastQuery') || '', cal: '', owner: '', when: 'past' };
+    sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sr-title" style="height:92vh">
+      <div class="grip"></div>
+      <h2 id="sr-title">일정 검색</h2>
+      <div class="quick">
+        <input id="sq" type="search" placeholder="예: 소아과, 예방접종, 수영" aria-label="검색어" autocomplete="off" value="${esc(f.q)}">
+      </div>
+      <div class="pills" id="s-when">
+        <button class="pill" data-when="past" aria-pressed="true">지난 일정</button>
+        <button class="pill" data-when="future" aria-pressed="false">다가오는 일정</button>
+        <button class="pill" data-when="all" aria-pressed="false">전체</button>
+      </div>
+      <div class="pills" id="s-cal">
+        <button class="pill" data-cal="" aria-pressed="true">모든 캘린더</button>
+        ${state.calendars.map(c => `<button class="pill" data-cal="${c.key}" aria-pressed="false"><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</button>`).join('')}
+      </div>
+      <div class="pills" id="s-owner">
+        <button class="pill" data-owner="" aria-pressed="true">담당 전체</button>
+        ${OWNERS.map(o => `<button class="pill" data-owner="${o}" aria-pressed="false">${o}</button>`).join('')}
+      </div>
+      <div id="s-status" class="hint" style="margin-top:0" role="status" aria-live="polite">불러오는 중…</div>
+      <div id="s-results" class="days" style="padding:0"></div>
+      <div class="actions"><button class="ghost" id="s-close" style="flex:1">닫기</button></div>
+    </div></div>`;
+    const $ = id => document.getElementById(id);
+    const pick = (wrap, attr, key) => wrap.onclick = (e) => {
+      const b = e.target.closest(`[${attr}]`); if (!b) return;
+      f[key] = b.getAttribute(attr);
+      wrap.querySelectorAll(`[${attr}]`).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      run();
+    };
+    pick($('s-when'), 'data-when', 'when');
+    pick($('s-cal'), 'data-cal', 'cal');
+    pick($('s-owner'), 'data-owner', 'owner');
+    $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+    $('s-close').onclick = closeSheet;
+    let timer;
+    $('sq').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { f.q = $('sq').value; store.set('lastQuery', f.q); run(); }, 250); };
+    setTimeout(() => $('sq').focus(), 50);
+
+    let pool = null;
+    loadSearchPool().then(p => { pool = p; run(); }).catch(e => { if (e.message !== 'reauth') $('s-status').textContent = e.message; });
+
+    function run() {
+      if (!pool || !$('s-results')) return;
+      const q = norm(f.q), now = new Date();
+      const terms = String(f.q || '').trim().split(/\s+/).map(norm).filter(Boolean);
+      let res = pool.filter(ev => {
+        if (f.cal && ev.cal.key !== f.cal) return false;
+        if (f.owner && ev.owner !== f.owner) return false;
+        if (f.when === 'past' && ev.start >= now) return false;
+        if (f.when === 'future' && ev.start < startOfDay(now)) return false;
+        if (!terms.length) return true;
+        const hay = norm(ev.title + ' ' + ev.memo + ' ' + ev.location + ' ' + (ev.owner || ''));
+        return terms.every(t => hay.includes(t));
+      });
+      res.sort((a, b) => f.when === 'future' ? a.start - b.start : b.start - a.start);
+      const total = res.length;
+      res = res.slice(0, 100);
+      if (!terms.length && !f.cal && !f.owner) {
+        $('s-status').textContent = '검색어를 입력하세요. 지난 5년 일정에서 찾아요.';
+        $('s-results').innerHTML = ''; return;
+      }
+      $('s-status').textContent = total ? `${total}개 찾았어요${total > 100 ? ' (최근 100개만 보여요)' : ''}` : '찾는 일정이 없어요';
+      const today = startOfDay(now);
+      $('s-results').innerHTML = res.map(ev => {
+        const d = startOfDay(ev.start), diff = Math.round((d - today) / 86400000);
+        const rel = diff === 0 ? '오늘' : diff < 0 ? (diff > -31 ? `${-diff}일 전` : diff > -365 ? `${Math.round(-diff / 30)}개월 전` : `${Math.floor(-diff / 365)}년 전`) : `${diff}일 후`;
+        return `<section class="day"><h2 style="color:var(--muted)">${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 (${DOW[d.getDay()]}) · ${rel}</h2>${card(ev)}</section>`;
+      }).join('');
+      $('s-results').querySelectorAll('[data-ev]').forEach(b => b.onclick = () => {
+        const [key, id] = b.dataset.ev.split('|');
+        const ev = pool.find(e => e.id === id && e.cal.key === key);
+        if (ev) { closeSheet(); openEditor(ev); }
+      });
+    }
+  }
+
   // ================= 설정 =================
   function openSettings() {
     sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title">
@@ -539,7 +637,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 3;
+  const APP_VERSION = 4;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
