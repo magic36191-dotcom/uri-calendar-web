@@ -538,5 +538,17 @@
   setInterval(() => { if (document.visibilityState === 'visible' && state.token && !sheetRoot.innerHTML) loadRange(); }, 60000);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
+  // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
+  const APP_VERSION = 3;
+  async function checkVersion() {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+      const { v } = await r.json();
+      if (v > APP_VERSION && !sheetRoot.innerHTML) location.replace(location.pathname + '?v=' + v);
+    } catch {}
+  }
+  checkVersion();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+
   initAuth();
 })();
