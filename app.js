@@ -1,15 +1,23 @@
 (() => {
   // ================= 기본 설정 =================
   const KINDS = [
-    { key: 'us',   name: '우리', color: '#2563EB' },
-    { key: 'kid1', name: '첫째', color: '#EA580C' },
-    { key: 'kid2', name: '둘째', color: '#0F766E' },
+    { key: 'us',   name: '우리', color: '#8FB8E8' },
+    { key: 'kid1', name: '첫째', color: '#F6B48F' },
+    { key: 'kid2', name: '둘째', color: '#8FD3C3' },
   ];
   const OWNERS = ['엄마', '아빠', '같이'];
   const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
   const API = 'https://www.googleapis.com/calendar/v3';
   const HOLIDAY_CAL = 'ko.south_korea#holiday@group.v.calendar.google.com';
   const OWNER_RE = /\[\s*담당\s*:\s*(엄마|아빠|같이)\s*\]/;
+  const ANNIV_RE = /\[\s*기념일\s+(\d{4}-\d{2}-\d{2})\s*\]/g;
+  const THEMES = {
+    peach: { name: '복숭아', accent: '#F4A9B7', deep: '#B84A63', soft: '#F6E3E3' },
+    mint: { name: '민트', accent: '#A8DCCB', deep: '#2F7A66', soft: '#E0F2EC' },
+    sky: { name: '하늘', accent: '#A9CBEA', deep: '#2F6A9E', soft: '#E0EDF8' },
+    lavender: { name: '라벤더', accent: '#CDBDEB', deep: '#6A4FA3', soft: '#ECE5F7' },
+    lemon: { name: '레몬', accent: '#F5DE92', deep: '#8A6A10', soft: '#FBF2D3' },
+  };
   const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Seoul';
   const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 
@@ -24,10 +32,28 @@
     get eveTime() { return store.get('eveTime') || '21:00'; },
     get eveOn() { return store.get('eveOn') !== '0'; },
     get beforeOn() { return store.get('beforeOn') !== '0'; },
+    get theme() { return THEMES[store.get('theme')] ? store.get('theme') : 'peach'; },
+    get mode() { return store.get('mode') || 'auto'; },
   };
+  function hexRgba(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+  function applyTheme() {
+    const t = THEMES[settings.theme], r = document.documentElement;
+    const dark = settings.mode === 'dark' || (settings.mode === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    r.dataset.theme = dark ? 'dark' : 'light';
+    r.style.setProperty('--accent', t.accent);
+    r.style.setProperty('--accent-deep', dark ? t.accent : t.deep);
+    r.style.setProperty('--soft', dark ? hexRgba(t.accent, .22) : t.soft);
+    const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#1F1B19' : '#FBF6EE';
+  }
+  applyTheme();
+  if (window.matchMedia) { try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme); } catch {} }
+  function tpls() { try { return JSON.parse(store.get('tpls') || '[]'); } catch { return []; } }
+  function setTpls(a) { store.set('tpls', JSON.stringify(a)); }
+  function hiddenSet() { try { return new Set(JSON.parse(store.get('hidden') || '[]')); } catch { return new Set(); } }
 
   const state = {
     token: null, tokenExp: 0, tokenClient: null,
+    tab: 'home', hidden: hiddenSet(), anniv: [], lastYear: { key: '', items: [] },
     view: store.get('view') || 'week',
     anchor: new Date(), selDay: startOfDay(new Date()),
     calendars: [], events: [], holidays: new Map(),
@@ -67,6 +93,7 @@
   }
 
   function viewRange() {
+    if (state.tab === 'home') { const t = startOfDay(new Date()); return [t, addDays(t, 7)]; }
     const a = state.anchor;
     if (state.view === 'week') { const s = mondayOf(a); return [s, addDays(s, 7)]; }
     if (state.view === 'month') { const s = sundayOf(new Date(a.getFullYear(), a.getMonth(), 1)); return [s, addDays(s, 42)]; }
@@ -83,6 +110,13 @@
     search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     mic: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
     plus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    home: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>',
+    cal: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+    cart: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h15l-2 9H8zM5 6L4 3H2M9 20h.01M17 20h.01"/></svg>',
+    more: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg>',
+    star: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/></svg>',
+    pencil: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>',
+    check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
   };
 
   // ================= 구글 로그인 =================
@@ -107,6 +141,7 @@
     state.tokenExp = resp.expires_at || Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000;
     store.set('signedIn', '1'); store.set('token', state.token); store.set('tokenExp', String(state.tokenExp));
     try { await loadCalendars(); } catch (e) { if (e.message !== 'reauth') renderMessage('캘린더를 불러오지 못했어요', e.message); return; }
+    await loadAnniv().catch(() => {});
     await loadRange();
   }
   function expire() { state.token = null; store.del('token'); store.del('tokenExp'); closeSheet(); renderLogin(); }
@@ -171,6 +206,7 @@
     }
     if (seq !== loadSeq) return;
     state.loading = false; render();
+    if (state.tab === 'home') loadLastYear();
   }
   function toEvent(e, cal) {
     const allDay = !!e.start?.date;
@@ -180,13 +216,14 @@
     const m = desc.match(OWNER_RE);
     return {
       id: e.id, title: e.summary || '(제목 없음)', start, end, allDay, cal,
-      owner: m ? m[1] : null, memo: desc.replace(OWNER_RE, '').trim(),
+      owner: m ? m[1] : null, memo: desc.replace(OWNER_RE, '').replace(ANNIV_RE, '').trim(),
       location: e.location || '', recurring: !!e.recurringEventId,
     };
   }
-  function eventsOn(day) {
+  function visibleEvents() { return state.events.filter(e => !state.hidden.has(e.cal.key)); }
+  function eventsOn(day, all) {
     const s = startOfDay(day), e = addDays(s, 1);
-    return state.events.filter(ev => ev.start < e && (ev.end > s || (+ev.end === +ev.start && sameDay(ev.start, s))));
+    return (all ? state.events : visibleEvents()).filter(ev => ev.start < e && (ev.end > s || (+ev.end === +ev.start && sameDay(ev.start, s))));
   }
 
   // ================= 화면 =================
@@ -213,15 +250,79 @@
     return { range: '연간 보기', title: `${a.getFullYear()}년`, isNow: a.getFullYear() === now.getFullYear() };
   }
 
-  function render() {
-    if (!state.token) return;
-    const h = headerTitle();
+  const FAMILY_SVG = `<svg class="family" viewBox="0 0 360 220" role="img" aria-label="엄마, 아빠, 첫째, 둘째가 나란히 서 있는 우리 가족 캐릭터">
+      <ellipse cx="112" cy="208" rx="40" ry="6" fill="#8A6A4A" opacity=".14"/><ellipse cx="202" cy="209" rx="44" ry="6" fill="#8A6A4A" opacity=".14"/><ellipse cx="268" cy="207" rx="26" ry="5" fill="#8A6A4A" opacity=".14"/><ellipse cx="318" cy="206" rx="22" ry="5" fill="#8A6A4A" opacity=".14"/>
+      <ellipse cx="98" cy="205" rx="9" ry="5" fill="#EFA9B4"/><ellipse cx="126" cy="205" rx="9" ry="5" fill="#EFA9B4"/>
+      <ellipse cx="74" cy="166" rx="9" ry="13" fill="#F6C1C8" transform="rotate(20 74 166)"/><ellipse cx="112" cy="152" rx="40" ry="52" fill="#F6C1C8"/><ellipse cx="151" cy="170" rx="8" ry="11" fill="#F6C1C8"/>
+      <path d="M112 101l-14-9v18zM112 101l14-9v18z" fill="#E8869A"/><circle cx="112" cy="101" r="4.5" fill="#D9687F"/>
+      <circle cx="100" cy="142" r="3.4" fill="#4A3F3A"/><circle cx="124" cy="142" r="3.4" fill="#4A3F3A"/><ellipse cx="91" cy="154" rx="6" ry="4" fill="#F29AA8" opacity=".55"/><ellipse cx="133" cy="154" rx="6" ry="4" fill="#F29AA8" opacity=".55"/><path d="M105 154q7 7 14 0" stroke="#4A3F3A" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      <ellipse cx="186" cy="206" rx="10" ry="5" fill="#9FC1E0"/><ellipse cx="218" cy="206" rx="10" ry="5" fill="#9FC1E0"/><ellipse cx="202" cy="148" rx="44" ry="56" fill="#B9D5EE"/><ellipse cx="246" cy="164" rx="8" ry="12" fill="#B9D5EE" transform="rotate(-15 246 164)"/>
+      <path d="M196 94q6-14 10-2q4-10 10 2" stroke="#7DA3CB" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <circle cx="188" cy="138" r="8" stroke="#6C8FB5" stroke-width="2.2" fill="none"/><circle cx="216" cy="138" r="8" stroke="#6C8FB5" stroke-width="2.2" fill="none"/><path d="M196 138h12" stroke="#6C8FB5" stroke-width="2.2"/>
+      <circle cx="188" cy="138" r="3" fill="#4A3F3A"/><circle cx="216" cy="138" r="3" fill="#4A3F3A"/><ellipse cx="177" cy="153" rx="6" ry="4" fill="#F29AA8" opacity=".5"/><ellipse cx="227" cy="153" rx="6" ry="4" fill="#F29AA8" opacity=".5"/><path d="M195 154q7 7 14 0" stroke="#4A3F3A" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+      <ellipse cx="268" cy="172" rx="26" ry="32" fill="#F9D0AC"/><path d="M268 141v-9" stroke="#7FBF8E" stroke-width="3" stroke-linecap="round"/><ellipse cx="261" cy="130" rx="7" ry="4" fill="#9AD0A5" transform="rotate(-25 261 130)"/><ellipse cx="275" cy="130" rx="7" ry="4" fill="#9AD0A5" transform="rotate(25 275 130)"/>
+      <circle cx="260" cy="168" r="2.8" fill="#4A3F3A"/><circle cx="276" cy="168" r="2.8" fill="#4A3F3A"/><ellipse cx="253" cy="178" rx="5" ry="3.4" fill="#F29AA8" opacity=".55"/><ellipse cx="283" cy="178" rx="5" ry="3.4" fill="#F29AA8" opacity=".55"/><path d="M263 178q5 5 10 0" stroke="#4A3F3A" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      <ellipse cx="318" cy="177" rx="22" ry="27" fill="#BDE5D6"/><path d="M318 139l2.2 4.8 5.2.6-3.9 3.5 1.1 5.1-4.6-2.6-4.6 2.6 1.1-5.1-3.9-3.5 5.2-.6z" fill="#F6D56F"/>
+      <circle cx="311" cy="174" r="2.6" fill="#4A3F3A"/><circle cx="325" cy="174" r="2.6" fill="#4A3F3A"/><ellipse cx="305" cy="183" rx="4.5" ry="3" fill="#F29AA8" opacity=".55"/><ellipse cx="331" cy="183" rx="4.5" ry="3" fill="#F29AA8" opacity=".55"/><path d="M314 184q4 4 8 0" stroke="#4A3F3A" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+    </svg>`;
+  const HANG_SVG = '<svg class="hang" width="48" height="52" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 0v22" stroke="#B9A58C" stroke-width="2"/><ellipse cx="24" cy="30" rx="12" ry="8" fill="#E6C9A8"/><path d="M14 34c-6 4-8 12-6 16M24 36c0 6 0 10 2 14M34 34c6 4 8 12 6 16" stroke="#8CC59B" stroke-width="3.5" fill="none" stroke-linecap="round"/></svg>';
+  const POT_SVG = '<svg class="pot" width="40" height="32" viewBox="0 0 40 32" aria-hidden="true"><path d="M8 14h24l-3 16H11z" fill="#E7B7A0"/><path d="M20 14c-6-2-9-8-8-13 6 1 9 6 8 13zM20 14c6-2 9-8 8-13-6 1-9 6-8 13z" fill="#9AD0A5"/></svg>';
+
+  function nextAnniv() {
+    const today = startOfDay(new Date());
+    let best = null;
+    state.anniv.forEach(a => {
+      let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
+      if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
+      const d = dayDiff(today, n);
+      if (d <= 120 && (!best || d < best.d)) best = { title: a.title, d };
+    });
+    return best;
+  }
+  function homeScreen() {
+    const now = new Date(), today = startOfDay(now), tomorrow = addDays(today, 1);
+    const todays = eventsOn(today, true), tms = eventsOn(tomorrow, true);
+    const home = state.anniv.find(a => a.home), nx = nextAnniv();
+    const o = home && home.origin;
+    const ly = state.lastYear.items;
+    let h = `<header>
+      <div class="t"><h1 class="brand">우리집 캘린더</h1></div>
+      <button class="icon-btn" id="search" aria-label="일정 검색">${ICON.search}</button>
+      <button class="icon-btn" id="reload" aria-label="새로고침">${ICON.refresh}</button>
+    </header>`;
+    h += bannerHtml();
+    h += `<section class="dday" aria-label="함께한 날">
+      ${home ? `<span class="sub">우리가 함께한 지</span><span class="big">${(dayDiff(o, today) + 1).toLocaleString('ko-KR')}일째</span>
+      <button class="chip-btn" id="anniv">${esc(home.title)} · ${o.getFullYear()}.${o.getMonth() + 1}.${o.getDate()} ${ICON.pencil}</button>`
+      : `<span class="sub">함께한 날을 세어 볼까요?</span><button class="chip-btn" id="anniv">+ 기념일 추가</button>`}
+      ${nx ? `<span class="sub" style="font-size:13px">다가오는 기념일 · ${esc(nx.title)} ${nx.d === 0 ? 'D-Day' : 'D-' + nx.d}</span>` : ''}
+    </section>`;
+    h += `<section class="scene" aria-label="우리 가족 방">
+      <div class="win"><b></b><i></i></div>${HANG_SVG}
+      <button class="micpill" id="mic">${ICON.mic}말로 등록</button>
+      <div class="bubble" role="status">${todays.length ? `오늘 일정 ${todays.length}개!` : '오늘은 일정이 없어요'}</div>
+      <div class="shelf"></div>${POT_SVG}<div class="floor"></div><div class="rug"></div>${FAMILY_SVG}
+    </section>`;
+    h += `<section class="hsec ${state.loading ? 'loading' : ''}"><h2><span>${dayLabel(today)}</span><button id="go-cal">전체 보기</button></h2>
+      ${todays.length ? todays.map(e => card(e, today)).join('') : '<div class="empty">오늘 일정이 없어요</div>'}</section>`;
+    if (tms.length) h += `<section class="hsec"><h2><span>내일 · ${tomorrow.getMonth() + 1}월 ${tomorrow.getDate()}일 (${DOW[tomorrow.getDay()]})</span></h2>${tms.map(e => card(e, tomorrow)).join('')}</section>`;
+    if (ly.length) h += `<section class="hsec"><h2><span>작년 오늘</span><span style="font-size:12px;color:var(--muted)">누르면 복사할 수 있어요</span></h2>${ly.map(e => card(e)).join('')}</section>`;
+    return h;
+  }
+  function bannerHtml() {
     const missing = KINDS.filter(k => !state.calendars.some(c => c.key === k.key));
+    let h = '';
+    if (missing.length) h += `<div class="banner warn">구글 캘린더에서 ${missing.map(k => `'${k.name}'`).join(', ')} 캘린더를 찾지 못했어요. 공유 초대를 수락했는지 확인해 주세요.</div>`;
+    if (state.error) h += `<div class="banner err">${esc(state.error)}</div>`;
+    return h;
+  }
+  function calScreen() {
+    const h = headerTitle();
     let html = `<header>
       <div class="t"><div class="range">${esc(h.range)}</div><h1>${esc(h.title)}</h1></div>
       <button class="icon-btn" id="search" aria-label="일정 검색">${ICON.search}</button>
+      <button class="icon-btn" id="mic" aria-label="말로 일정 등록">${ICON.mic}</button>
       <button class="icon-btn" id="reload" aria-label="새로고침">${ICON.refresh}</button>
-      <button class="icon-btn" id="settings" aria-label="설정">${ICON.gear}</button>
       <button class="icon-btn" id="prev" aria-label="이전">${ICON.left}</button>
       <button class="icon-btn" id="next" aria-label="다음">${ICON.right}</button>
     </header>
@@ -230,18 +331,26 @@
         ${[['week', '주'], ['month', '월'], ['year', '년']].map(([v, l]) => `<button data-view="${v}" aria-pressed="${state.view === v}">${l}</button>`).join('')}
       </div>
       ${h.isNow ? '' : '<button class="text-btn" id="today">오늘</button>'}
-      <div class="legend">${state.calendars.map(c => `<span><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</span>`).join('')}</div>
+      <div class="legend" role="group" aria-label="보고 싶은 캘린더 고르기">${state.calendars.map(c => `<button class="lg" data-hide="${c.key}" aria-pressed="${!state.hidden.has(c.key)}"><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</button>`).join('')}</div>
     </div>`;
-    if (missing.length) html += `<div class="banner warn">구글 캘린더에서 ${missing.map(k => `'${k.name}'`).join(', ')} 캘린더를 찾지 못했어요. 공유 초대를 수락했는지 확인해 주세요.</div>`;
-    if (state.error) html += `<div class="banner err">${esc(state.error)}</div>`;
+    html += bannerHtml();
     html += `<div class="${state.loading ? 'loading' : ''}">` +
       (state.view === 'week' ? renderWeek() : state.view === 'month' ? renderMonth() : renderYear()) + '</div>';
-    html += `<div class="fabs">
-      <button class="fab white" id="mic" aria-label="말로 일정 등록">${ICON.mic}</button>
-      <button class="fab blue" id="add" aria-label="일정 등록">${ICON.plus}</button>
-    </div>`;
-    app.innerHTML = html;
+    return html;
+  }
+  function tabbarHtml() {
+    const t = (id, label, icon) => `<button class="tab" id="tab-${id}" aria-current="${state.tab === id}">${icon}<span>${label}</span></button>`;
+    return `<nav class="tabbar" aria-label="메뉴">${t('home', '홈', ICON.home)}${t('cal', '달력', ICON.cal)}<button class="plus" id="add" aria-label="일정 등록">${ICON.plus}</button>${t('shop', '장보기', ICON.cart)}${t('more', '더보기', ICON.more)}</nav>`;
+  }
+  function render() {
+    if (!state.token) return;
+    app.innerHTML = (state.tab === 'home' ? homeScreen() : calScreen()) + tabbarHtml();
     bindMain();
+  }
+  function setTab(t) {
+    state.tab = t;
+    if (t === 'home') state.anchor = new Date();
+    loadRange();
   }
 
   function dayLabel(d) {
@@ -276,7 +385,7 @@
     for (let w = 0; w < weeks; w++) {
       const ws = addDays(from, w * 7), we = addDays(ws, 7);
       // 이번 주에 걸친 일정을 막대(칸 범위)로 만들고, 겹치지 않게 줄(lane)을 배정
-      const segs = state.events
+      const segs = visibleEvents()
         .filter(e => startOfDay(e.start) < we && lastDay(e) >= ws)
         .sort((x, y) => (startOfDay(x.start) - startOfDay(y.start)) || (spanDays(y) - spanDays(x)) || (y.allDay - x.allDay) || (x.start - y.start))
         .map(e => {
@@ -316,7 +425,7 @@
     const y = state.anchor.getFullYear(), now = new Date();
     const byDay = new Map(), startCount = new Map();
     const yFrom = new Date(y, 0, 1), yTo = new Date(y, 11, 31);
-    state.events.forEach(e => {
+    visibleEvents().forEach(e => {
       const sd = startOfDay(e.start), ld = lastDay(e);
       for (let d = sd < yFrom ? yFrom : sd; d <= ld && d <= yTo; d = addDays(d, 1)) { const k = ymd(d); if (!byDay.has(k)) byDay.set(k, e.cal.color); }
       const k = ymd(sd); startCount.set(k, (startCount.get(k) || 0) + 1);
@@ -350,11 +459,22 @@
     on('prev', () => go(-1));
     on('next', () => go(1));
     on('today', () => { state.anchor = new Date(); state.selDay = startOfDay(new Date()); loadRange(); });
-    on('reload', () => loadRange());
-    on('settings', openSettings);
+    on('reload', () => { state.lastYear = { key: '', items: [] }; loadAnniv().catch(() => {}).then(() => loadRange()); });
     on('search', openSearch);
-    on('add', () => openEditor(null, { day: state.view === 'month' ? state.selDay : null }));
-    on('mic', () => openEditor(null, { day: state.view === 'month' ? state.selDay : null, listen: true }));
+    on('anniv', openAnniv);
+    on('go-cal', () => { state.view = 'week'; store.set('view', 'week'); state.anchor = new Date(); setTab('cal'); });
+    on('tab-home', () => setTab('home'));
+    on('tab-cal', () => setTab('cal'));
+    on('tab-shop', () => toast('장보기 목록은 다음 업데이트에서 열려요'));
+    on('tab-more', openSettings);
+    on('add', () => openEditor(null, { day: state.tab === 'cal' && state.view === 'month' ? state.selDay : null }));
+    on('mic', () => openEditor(null, { day: state.tab === 'cal' && state.view === 'month' ? state.selDay : null, listen: true }));
+    app.querySelectorAll('[data-hide]').forEach(b => b.onclick = () => {
+      const k = b.dataset.hide;
+      if (state.hidden.has(k)) state.hidden.delete(k); else state.hidden.add(k);
+      store.set('hidden', JSON.stringify([...state.hidden]));
+      render();
+    });
     app.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
       state.view = b.dataset.view; store.set('view', state.view);
       if (state.view === 'month') state.selDay = startOfDay(state.anchor);
@@ -373,9 +493,116 @@
     });
     app.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => {
       const [key, id] = b.dataset.ev.split('|');
-      const ev = state.events.find(e => e.id === id && e.cal.key === key);
+      const ev = state.events.concat(state.lastYear.items).find(e => e.id === id && e.cal.key === key);
       if (ev) openEditor(ev);
     });
+  }
+
+  // ================= 기념일 (우리 캘린더에 매년 반복 종일 일정으로 저장) =================
+  function usCal() { return state.calendars.find(c => c.key === 'us'); }
+  async function loadAnniv() {
+    const cal = usCal();
+    if (!cal) { state.anniv = []; return; }
+    let pageToken, items = [];
+    do {
+      const params = { sharedExtendedProperty: 'kind=anniv', singleEvents: 'false', maxResults: 250 };
+      if (pageToken) params.pageToken = pageToken;
+      const r = await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { params });
+      items = items.concat(r.items || []); pageToken = r.nextPageToken;
+    } while (pageToken);
+    state.anniv = items.filter(e => e.status !== 'cancelled').map(e => {
+      const sh = (e.extendedProperties && e.extendedProperties.shared) || {};
+      const m = plainText(e.description).match(new RegExp(ANNIV_RE.source));
+      const o = sh.origin || (m && m[1]) || e.start?.date;
+      if (!o) return null;
+      return { id: e.id, title: e.summary || '기념일', origin: fromYmd(o), home: sh.home === '1' };
+    }).filter(Boolean).sort((a, b) => a.origin - b.origin);
+  }
+  async function loadLastYear() {
+    const today = startOfDay(new Date()), key = ymd(today);
+    if (state.lastYear.key === key) return;
+    const d = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate());
+    try {
+      const lists = await Promise.all(state.calendars.map(cal =>
+        listAll(cal.id, d, addDays(d, 1)).then(items => items.filter(e => e.status !== 'cancelled' && !e.recurringEventId).map(e => toEvent(e, cal)))
+      ));
+      state.lastYear = { key, items: lists.flat().sort((a, b) => (b.allDay - a.allDay) || (a.start - b.start)) };
+    } catch (e) { return; }
+    if (state.tab === 'home' && !sheetRoot.innerHTML) render();
+  }
+  function annivBody(name, date, home) {
+    return {
+      summary: name, description: `[기념일 ${date}]`,
+      start: { date }, end: { date: ymd(addDays(fromYmd(date), 1)) },
+      extendedProperties: { shared: { kind: 'anniv', origin: date, home: home ? '1' : '0' } },
+    };
+  }
+  function openAnniv() {
+    const cal = usCal();
+    if (!cal) { toast("'우리' 캘린더를 찾지 못했어요"); return; }
+    const today = startOfDay(new Date());
+    let editing = null, busy = false;
+    const until = (a) => {
+      let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
+      if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
+      return dayDiff(today, n);
+    };
+    const chipFor = (a) => a.home ? `${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째` : (until(a) === 0 ? 'D-Day' : `D-${until(a)}`);
+    const $ = id => document.getElementById(id);
+    const done = async (msg) => { try { await loadAnniv(); } catch {} if (msg) toast(msg); draw(); loadRange(); };
+
+    function draw() {
+      sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="an-title">
+        <div class="grip"></div><h2 id="an-title">기념일</h2>
+        <div class="note">별표를 누르면 홈 화면에 '함께한 지 N일째'로 보여요. 기념일은 '우리' 캘린더에 매년 반복으로 저장돼서 두 분 폰에 같이 보여요.</div>
+        <div id="an-list">${state.anniv.length ? state.anniv.map(a => `<div class="arow">
+          <button class="star" data-star="${esc(a.id)}" aria-pressed="${a.home}" aria-label="${esc(a.title)} 홈에 표시">${ICON.star}</button>
+          <button class="aname" data-edit="${esc(a.id)}"><span>${esc(a.title)}</span><small>${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}</small></button>
+          <span class="chip">${chipFor(a)}</span></div>`).join('') : '<div class="empty">아직 기념일이 없어요</div>'}</div>
+        <div class="field"><label for="an-name">${editing ? '기념일 수정' : '기념일 추가'}</label><input id="an-name" type="text" placeholder="예: 결혼기념일, 첫째 생일" value="${esc(editing ? editing.title : '')}"></div>
+        <div class="field"><label for="an-date">날짜 (처음 시작한 날)</label><input id="an-date" type="date" value="${editing ? ymd(editing.origin) : ''}"></div>
+        <div class="actions">${editing ? '<button class="danger" id="an-del">삭제</button>' : ''}<button class="ghost" id="an-close">${editing ? '취소' : '닫기'}</button><button class="primary" id="an-save">${editing ? '저장' : '추가'}</button></div>
+      </div></div>`;
+      $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+      $('an-close').onclick = () => { if (editing) { editing = null; draw(); } else closeSheet(); };
+      sheetRoot.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editing = state.anniv.find(a => a.id === b.dataset.edit) || null; draw(); });
+      sheetRoot.querySelectorAll('[data-star]').forEach(b => b.onclick = async () => {
+        if (busy) return; busy = true;
+        const cur = state.anniv.find(a => a.id === b.dataset.star); if (!cur) { busy = false; return; }
+        const on = !cur.home, prev = state.anniv.find(a => a.home && a.id !== cur.id);
+        const setHome = (a, v) => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0' } } } });
+        try { await Promise.all([setHome(cur, on), ...(on && prev ? [setHome(prev, false)] : [])]); await done(on ? '홈 화면에 표시해요' : null); }
+        catch (e) { if (e.message !== 'reauth') toast(e.message); }
+        busy = false;
+      });
+      $('an-save').onclick = async () => {
+        if (busy) return;
+        const name = $('an-name').value.trim(), date = $('an-date').value;
+        if (!name) { toast('기념일 이름을 입력해 주세요'); $('an-name').focus(); return; }
+        if (!date) { toast('날짜를 골라 주세요'); return; }
+        busy = true; $('an-save').disabled = true;
+        try {
+          if (editing) {
+            await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body: annivBody(name, date, editing.home) });
+          } else {
+            const body = annivBody(name, date, !state.anniv.some(a => a.home));
+            body.recurrence = ['RRULE:FREQ=YEARLY'];
+            const overrides = [];
+            if (settings.eveOn) { const [eh, em] = settings.eveTime.split(':').map(Number); overrides.push({ method: 'popup', minutes: 1440 - (eh * 60 + em) }); }
+            body.reminders = { useDefault: false, overrides };
+            await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
+          }
+          editing = null; await done('저장했어요');
+        } catch (e) { if (e.message !== 'reauth') toast(e.message); }
+        busy = false;
+      };
+      if (editing) $('an-del').onclick = async () => {
+        if (!window.confirm(`'${editing.title}' 기념일을 삭제할까요?\n구글 캘린더에서도 지워지고, 배우자 화면에서도 사라져요.`)) return;
+        try { await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'DELETE' }); editing = null; await done('삭제했어요'); }
+        catch (e) { if (e.message !== 'reauth') toast(e.message); }
+      };
+    }
+    draw();
   }
 
   // ================= 등록 / 수정 시트 =================
@@ -384,23 +611,25 @@
 
   function openEditor(ev, opts = {}) {
     const isNew = !ev;
+    const src = ev || opts.prefill || null;
     const baseDay = opts.day || startOfDay(new Date());
-    const f = ev ? {
-      title: ev.title, date: ymd(ev.start), endDate: ev.allDay ? ymd(lastDay(ev)) : ymd(ev.end), allDay: ev.allDay,
-      start: ev.allDay ? '10:00' : hm(ev.start), end: ev.allDay ? '11:00' : hm(ev.end),
-      cal: ev.cal.key, owner: ev.owner, memo: ev.memo, location: ev.location,
+    const f = src ? {
+      title: src.title, date: ymd(src.start), endDate: src.allDay ? ymd(lastDay(src)) : ymd(src.end), allDay: src.allDay,
+      start: src.allDay ? '10:00' : hm(src.start), end: src.allDay ? '11:00' : hm(src.end),
+      cal: src.cal.key, owner: src.owner, memo: src.memo, location: src.location,
     } : { title: '', date: ymd(baseDay), endDate: ymd(baseDay), allDay: true, start: '10:00', end: '11:00', cal: state.calendars[0]?.key || 'us', owner: null, memo: '', location: '' };
     let titleTouched = false;
 
     sheetRoot.innerHTML = `<div class="scrim" id="scrim">
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="grip"></div>
-        <h2 id="sheet-title">${isNew ? '일정 등록' : '일정 수정'}</h2>
+        <h2 id="sheet-title">${!isNew ? '일정 수정' : opts.prefill ? '일정 복사' : '일정 등록'}</h2>
         ${isNew ? `<div class="quick">
           <input id="q" type="text" placeholder="예: 다음 주 화요일 4시 둘째 소아과 엄마가" aria-label="한 줄로 입력하거나 말하기" autocomplete="off">
           <button class="mic" id="micbtn" aria-label="말하기">${ICON.mic}</button>
         </div>
-        <div class="hint" id="hint">한 줄로 쓰거나 마이크를 누르고 말하면 아래 칸이 자동으로 채워져요.</div>` : ''}
+        <div class="hint" id="hint">${opts.prefill ? '날짜를 바꿔서 등록하세요. 한 줄로 다시 써도 돼요.' : '한 줄로 쓰거나 마이크를 누르고 말하면 아래 칸이 자동으로 채워져요.'}</div>
+        ${tpls().length ? `<div class="pills" id="tpl" aria-label="자주 쓰는 일정">${tpls().map((t, i) => `<button class="pill" data-tpl="${i}">★ ${esc(t.t)}</button>`).join('')}</div>` : ''}` : ''}
         <div class="field"><label for="f-title">제목</label><input id="f-title" type="text" value="${esc(f.title)}"></div>
         <div class="row">
           <div class="field"><label for="f-date">시작 날짜</label><input id="f-date" type="date" value="${f.date}"></div>
@@ -423,9 +652,10 @@
         </div></div>
         <div class="field"><label for="f-loc">장소</label><input id="f-loc" type="text" value="${esc(f.location)}"></div>
         <div class="field"><label for="f-memo">메모</label><textarea id="f-memo">${esc(f.memo)}</textarea></div>
+        <div><button class="text-btn" id="saveTpl" type="button">★ 자주 쓰는 일정으로 저장</button></div>
         ${isNew ? `<div class="note" id="remind-note"></div>` : ''}
         <div class="actions">
-          ${isNew ? '' : '<button class="danger" id="del">삭제</button>'}
+          ${isNew ? '' : '<button class="danger" id="del">삭제</button><button class="ghost" id="copy">복사</button>'}
           <button class="ghost" id="cancel">취소</button>
           <button class="primary" id="save">${isNew ? '등록' : '저장'}</button>
         </div>
@@ -473,6 +703,24 @@
     $('f-title').oninput = () => { titleTouched = true; };
     $('f-cal').onclick = (e) => { const b = e.target.closest('[data-cal]'); if (b) { f.cal = b.dataset.cal; setPressed($('f-cal'), 'data-cal', f.cal); } };
     $('f-owner').onclick = (e) => { const b = e.target.closest('[data-owner]'); if (b) { f.owner = b.dataset.owner || null; setPressed($('f-owner'), 'data-owner', b.dataset.owner); } };
+    if ($('tpl')) $('tpl').onclick = (e) => {
+      const b = e.target.closest('[data-tpl]'); if (!b) return;
+      const t = tpls()[+b.dataset.tpl]; if (!t) return;
+      $('f-title').value = t.t; titleTouched = true;
+      if (state.calendars.some(c => c.key === t.cal)) { f.cal = t.cal; setPressed($('f-cal'), 'data-cal', f.cal); }
+      f.owner = t.owner || null; setPressed($('f-owner'), 'data-owner', t.owner || '');
+      $('f-allday').checked = !!t.allDay; $('time-row').hidden = !!t.allDay;
+      if (!t.allDay) { $('f-start').value = t.s || '10:00'; $('f-end').value = t.e || '11:00'; }
+      $('f-loc').value = t.loc || ''; refreshNote(); syncSpan();
+    };
+    $('saveTpl').onclick = () => {
+      const t = $('f-title').value.trim();
+      if (!t) { toast('제목을 먼저 입력해 주세요'); $('f-title').focus(); return; }
+      const item = { t, cal: f.cal, owner: f.owner, allDay: $('f-allday').checked, s: $('f-start').value || '10:00', e: $('f-end').value || '11:00', loc: $('f-loc').value.trim() };
+      setTpls([item, ...tpls().filter(x => !(x.t === item.t && x.cal === item.cal))].slice(0, 12));
+      toast('자주 쓰는 일정에 저장했어요. 다음 등록 때 위에 나와요');
+    };
+    if (!isNew) $('copy').onclick = () => { const e = ev; closeSheet(); openEditor(null, { prefill: e }); };
 
     // 한 줄 입력 → 칸 채우기
     const applyQuick = (text) => {
@@ -529,14 +777,14 @@
         location: $('f-loc').value.trim(),
         description: [f.owner ? `[담당: ${f.owner}]` : '', $('f-memo').value.trim()].filter(Boolean).join('\n') || '',
       };
-      let startDt;
+      let startDt, endDt = null;
       if (allDay) {
         startDt = fromYmd(date);
         body.start = { date }; body.end = { date: ymd(addDays(fromYmd(endDate), 1)) };
       } else {
         const st = $('f-start').value || '10:00'; let en = $('f-end').value || st;
         startDt = new Date(`${date}T${st}:00`);
-        let endDt = new Date(`${endDate}T${en}:00`);
+        endDt = new Date(`${endDate}T${en}:00`);
         if (endDt <= startDt) endDt = new Date(startDt.getTime() + 3600000);
         body.start = { dateTime: `${date}T${st}:00`, timeZone: TZ };
         body.end = { dateTime: `${ymd(endDt)}T${hm(endDt)}:00`, timeZone: TZ };
@@ -558,6 +806,12 @@
       }
       const btn = $('save'); btn.disabled = true; btn.textContent = '저장 중…';
       try {
+        if (!allDay && endDt) {
+          const clash = await findClash(startDt, endDt, ev && ev.id);
+          if (clash && !window.confirm(`'${clash.title}' (${timeLabel(clash.start)}) 일정이 같은 시간에 있어요.\n그래도 저장할까요?`)) {
+            btn.disabled = false; btn.textContent = isNew ? '등록' : '저장'; return;
+          }
+        }
         if (isNew) {
           await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
           toast(`${cal.label} 캘린더에 등록했어요`);
@@ -587,6 +841,17 @@
         toast('삭제했어요'); closeSheet(); loadRange();
       } catch (e) { if (e.message !== 'reauth') toast(e.message); }
     };
+  }
+
+  // 같은 시간에 이미 있는 일정 찾기 (시간이 정해진 일정만)
+  async function findClash(from, to, ignoreId) {
+    try {
+      const lists = await Promise.all(state.calendars.map(cal =>
+        api(`/calendars/${encodeURIComponent(cal.id)}/events`, { params: { timeMin: from.toISOString(), timeMax: to.toISOString(), singleEvents: 'true', maxResults: 50 } })
+          .then(r => (r.items || []).filter(e => e.status !== 'cancelled' && e.start && e.start.dateTime && e.id !== ignoreId).map(e => toEvent(e, cal)))
+      ));
+      return lists.flat()[0] || null;
+    } catch (e) { if (e.message === 'reauth') throw e; return null; }
   }
 
   // ================= 검색 =================
@@ -685,19 +950,47 @@
 
   // ================= 설정 =================
   function openSettings() {
+    const modes = [['auto', '자동'], ['light', '밝게'], ['dark', '어둡게']];
     sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title">
       <div class="grip"></div>
       <h2 id="set-title">설정</h2>
+      <div class="field"><span class="lbl">테마 색</span>
+        <div class="sw-row" id="s-theme">${Object.entries(THEMES).map(([k, t]) => `<button class="sw" data-theme-pick="${k}" aria-pressed="${settings.theme === k}"><span style="background:${t.accent}">${settings.theme === k ? ICON.check : ''}</span>${t.name}</button>`).join('')}</div>
+      </div>
+      <div class="field"><span class="lbl">화면 밝기</span>
+        <div class="pills" id="s-mode">${modes.map(([k, l]) => `<button class="pill" data-mode="${k}" aria-pressed="${settings.mode === k}">${l}</button>`).join('')}</div>
+      </div>
+      <div class="field"><span class="lbl">기념일</span><div><button class="text-btn" id="s-anniv">기념일 추가·수정</button></div></div>
       <div class="field"><span class="lbl">기본 알림 (이 폰에서 새로 등록하는 일정에 적용)</span>
         <label class="check"><input type="checkbox" id="s-eve" ${settings.eveOn ? 'checked' : ''}>전날 알림</label>
-        <input type="time" id="s-evetime" value="${settings.eveTime}" aria-label="전날 알림 시간" style="height:46px;padding:0 12px;border-radius:10px;border:1px solid #D6D6D1;font-size:15px">
+        <input type="time" id="s-evetime" value="${settings.eveTime}" aria-label="전날 알림 시간" style="height:46px;padding:0 12px;border-radius:12px;border:1px solid var(--input-line);background:var(--card);font-size:15px">
         <label class="check"><input type="checkbox" id="s-before" ${settings.beforeOn ? 'checked' : ''}>일정 30분 전 알림</label>
       </div>
+      <div class="field"><span class="lbl">자주 쓰는 일정 (이 폰에 저장돼요)</span><div id="s-tpls"></div></div>
       <div class="note">알림은 각자의 구글 캘린더 앱으로 와요. 배우자가 등록한 일정의 알림은 구글 캘린더 앱 › 설정 › 각 캘린더(우리·첫째·둘째) › 기본 알림에서 정할 수 있어요.<br>아이 이름은 구글 캘린더에서 캘린더 이름을 바꾸면 여기에도 반영돼요.</div>
       <div class="actions"><button class="ghost" id="logout">연결 해제</button><button class="primary" id="s-save">저장</button></div>
     </div></div>`;
     const $ = id => document.getElementById(id);
     $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+    $('s-theme').onclick = (e) => {
+      const b = e.target.closest('[data-theme-pick]'); if (!b) return;
+      store.set('theme', b.dataset.themePick); applyTheme();
+      $('s-theme').querySelectorAll('[data-theme-pick]').forEach(x => { const on = x === b; x.setAttribute('aria-pressed', String(on)); x.firstElementChild.innerHTML = on ? ICON.check : ''; });
+    };
+    $('s-mode').onclick = (e) => {
+      const b = e.target.closest('[data-mode]'); if (!b) return;
+      store.set('mode', b.dataset.mode); applyTheme();
+      $('s-mode').querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    };
+    $('s-anniv').onclick = openAnniv;
+    const drawTpls = () => {
+      const a = tpls();
+      $('s-tpls').innerHTML = a.length
+        ? a.map((t, i) => `<div class="trow"><span>★ ${esc(t.t)}</span><button data-del="${i}" aria-label="${esc(t.t)} 삭제">삭제</button></div>`).join('')
+        : '<div class="empty">일정 등록 화면에서 ★ 버튼으로 저장하면 여기에 모여요</div>';
+      $('s-tpls').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { const x = tpls(); x.splice(+b.dataset.del, 1); setTpls(x); drawTpls(); });
+    };
+    drawTpls();
     $('s-save').onclick = () => {
       store.set('eveOn', $('s-eve').checked ? '1' : '0');
       store.set('eveTime', $('s-evetime').value || '21:00');
@@ -719,7 +1012,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 5;
+  const APP_VERSION = 6;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
