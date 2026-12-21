@@ -11,6 +11,7 @@
   const HOLIDAY_CAL = 'ko.south_korea#holiday@group.v.calendar.google.com';
   const OWNER_RE = /\[\s*담당\s*:\s*(엄마|아빠|같이)\s*\]/;
   const ANNIV_RE = /\[\s*기념일\s+(\d{4}-\d{2}-\d{2})\s*\]/g;
+  const LUNAR_RE = /\[\s*기념일\s+음력[^\]]*\]/g;
   const THEMES = {
     peach: { name: '복숭아', accent: '#F4A9B7', deep: '#B84A63', soft: '#F6E3E3' },
     mint: { name: '민트', accent: '#A8DCCB', deep: '#2F7A66', soft: '#E0F2EC' },
@@ -209,6 +210,11 @@
     state.loading = false; render();
     if (state.tab === 'home') loadLastYear();
   }
+  function parseChk(v) {
+    if (!v) return null;
+    try { const o = JSON.parse(v); if (Array.isArray(o.i) && o.i.length) return { i: o.i.map(String), d: Array.isArray(o.d) ? o.d.map(String) : [] }; } catch {}
+    return null;
+  }
   function toEvent(e, cal) {
     const allDay = !!e.start?.date;
     const start = allDay ? fromYmd(e.start.date) : new Date(e.start.dateTime);
@@ -217,7 +223,8 @@
     const m = desc.match(OWNER_RE);
     return {
       id: e.id, title: e.summary || '(제목 없음)', start, end, allDay, cal,
-      owner: m ? m[1] : null, memo: desc.replace(OWNER_RE, '').replace(ANNIV_RE, '').trim(),
+      owner: m ? m[1] : null, memo: desc.replace(OWNER_RE, '').replace(ANNIV_RE, '').replace(LUNAR_RE, '').trim(),
+      chk: parseChk(e.extendedProperties && e.extendedProperties.shared && e.extendedProperties.shared.chk),
       location: e.location || '', recurring: !!e.recurringEventId,
     };
   }
@@ -269,27 +276,38 @@
   const HANG_SVG = '<svg class="hang" width="48" height="52" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 0v22" stroke="#B9A58C" stroke-width="2"/><ellipse cx="24" cy="30" rx="12" ry="8" fill="#E6C9A8"/><path d="M14 34c-6 4-8 12-6 16M24 36c0 6 0 10 2 14M34 34c6 4 8 12 6 16" stroke="#8CC59B" stroke-width="3.5" fill="none" stroke-linecap="round"/></svg>';
   const POT_SVG = '<svg class="pot" width="40" height="32" viewBox="0 0 40 32" aria-hidden="true"><path d="M8 14h24l-3 16H11z" fill="#E7B7A0"/><path d="M20 14c-6-2-9-8-8-13 6 1 9 6 8 13zM20 14c6-2 9-8 8-13-6 1-9 6-8 13z" fill="#9AD0A5"/></svg>';
 
-  function annivUntil(a) {
+  const LUN = new Intl.DateTimeFormat('en-u-ca-dangi', { month: 'numeric', day: 'numeric' });
+  function lunarParts(d) {
+    const p = LUN.formatToParts(d), mo = p.find(x => x.type === 'month').value;
+    return { m: parseInt(mo, 10), d: +p.find(x => x.type === 'day').value, leap: !/^\d+$/.test(mo) };
+  }
+  // 그 해(양력)에 음력 lm월 ld일이 되는 날 (30일이 없는 달은 29일)
+  function lunarToSolar(year, lm, ld) {
+    for (const dd of ld === 30 ? [30, 29] : [ld]) {
+      for (let t = new Date(year, 0, 1); t.getFullYear() === year; t = addDays(t, 1)) {
+        const p = lunarParts(new Date(year, t.getMonth(), t.getDate(), 12));
+        if (!p.leap && p.m === lm && p.d === dd) return new Date(t);
+      }
+    }
+    return null;
+  }
+  function annivNext(a) {
     const today = startOfDay(new Date());
+    if (a.lunar) return a.evs.map(x => x.date).sort((x, y) => x - y).find(d => d >= today) || null;
     let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
     if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
-    return dayDiff(today, n);
+    return n;
   }
+  function annivUntil(a) { const n = annivNext(a); return n ? dayDiff(startOfDay(new Date()), n) : 9999; }
   function nextAnniv() {
-    const today = startOfDay(new Date());
     let best = null;
-    state.anniv.forEach(a => {
-      let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
-      if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
-      const d = dayDiff(today, n);
-      if (d <= 120 && (!best || d < best.d)) best = { title: a.title, d };
-    });
+    state.anniv.forEach(a => { const d = annivUntil(a); if (d <= 120 && (!best || d < best.d)) best = { title: a.title, d }; });
     return best;
   }
   function homeScreen() {
     const now = new Date(), today = startOfDay(now), tomorrow = addDays(today, 1);
     const todays = eventsOn(today, true), tms = eventsOn(tomorrow, true);
-    const stars = state.anniv.filter(a => a.home).slice(0, 3), home = stars[0], rest = stars.slice(1), nx = stars.length === 1 ? nextAnniv() : null;
+    const stars = state.anniv.filter(a => a.home).slice(0, 3), home = stars.find(a => !a.lunar), rest = stars.filter(a => a !== home), nx = stars.length === 1 ? nextAnniv() : null;
     const o = home && home.origin;
     const ly = state.lastYear.items;
     let h = `<header>
@@ -301,8 +319,8 @@
     h += `<section class="dday" aria-label="함께한 날">
       ${home ? `<span class="sub">우리가 함께한 지</span><span class="big">${(dayDiff(o, today) + 1).toLocaleString('ko-KR')}일째</span>
       <button class="chip-btn" id="anniv">${esc(home.title)} · ${o.getFullYear()}.${o.getMonth() + 1}.${o.getDate()} ${ICON.pencil}</button>`
-      : `<span class="sub">함께한 날을 세어 볼까요?</span><button class="chip-btn" id="anniv">+ 기념일 추가</button>`}
-      ${rest.length ? `<div class="tiles">${rest.map(a => { const d = annivUntil(a); return `<button class="tile" data-open-anniv><span class="tt">${esc(a.title)}</span><span class="td">${d === 0 ? 'D-Day' : 'D-' + d}</span><span class="ts">${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째</span></button>`; }).join('')}</div>` : ''}
+      : (rest.length ? `<span class="sub">다가오는 기념일</span>` : `<span class="sub">함께한 날을 세어 볼까요?</span><button class="chip-btn" id="anniv">+ 기념일 추가</button>`)}
+      ${rest.length ? `<div class="tiles">${rest.map(a => { const d = annivUntil(a); return `<button class="tile" data-open-anniv><span class="tt">${esc(a.title)}</span><span class="td">${d === 0 ? 'D-Day' : 'D-' + d}</span><span class="ts">${a.lunar ? `음력 ${a.lm}.${a.ld}` : (dayDiff(a.origin, today) + 1).toLocaleString('ko-KR') + '일째'}</span></button>`; }).join('')}</div>` : ''}
       ${nx ? `<span class="sub" style="font-size:13px">다가오는 기념일 · ${esc(nx.title)} ${nx.d === 0 ? 'D-Day' : 'D-' + nx.d}</span>` : ''}
     </section>`;
     h += `<section class="scene" aria-label="우리 가족 방">
@@ -378,7 +396,7 @@
       <span class="bar" style="background:${ev.cal.color}"></span>
       <span class="body"><span class="main">
         <span class="title" style="display:block">${esc(ev.title)}</span>
-        <span class="meta" style="display:block">${time} · ${esc(ev.cal.label)}${ev.location ? ' · ' + esc(ev.location) : ''}</span>
+        <span class="meta" style="display:block">${time} · ${esc(ev.cal.label)}${ev.location ? ' · ' + esc(ev.location) : ''}${ev.chk ? ` · 준비물 ${ev.chk.d.filter(t => ev.chk.i.includes(t)).length}/${ev.chk.i.length}` : ''}</span>
       </span>${ev.owner ? `<span class="chip">담당 ${esc(ev.owner)}</span>` : ''}</span>
     </button>`;
   }
@@ -519,13 +537,47 @@
       const r = await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { params });
       items = items.concat(r.items || []); pageToken = r.nextPageToken;
     } while (pageToken);
-    state.anniv = items.filter(e => e.status !== 'cancelled').map(e => {
+    const list = [], groups = new Map();
+    items.filter(e => e.status !== 'cancelled').forEach(e => {
       const sh = (e.extendedProperties && e.extendedProperties.shared) || {};
+      if (sh.lunar === '1' && sh.grp) {
+        if (!e.start?.date) return;
+        const dt = fromYmd(e.start.date);
+        let g = groups.get(sh.grp);
+        if (!g) { g = { id: e.id, evs: [], title: e.summary || '기념일', lunar: true, lm: +sh.lm, ld: +sh.ld, grp: sh.grp, home: sh.home === '1', origin: dt }; groups.set(sh.grp, g); list.push(g); }
+        g.evs.push({ id: e.id, date: dt }); if (dt < g.origin) g.origin = dt;
+        return;
+      }
       const m = plainText(e.description).match(new RegExp(ANNIV_RE.source));
       const o = sh.origin || (m && m[1]) || e.start?.date;
-      if (!o) return null;
-      return { id: e.id, title: e.summary || '기념일', origin: fromYmd(o), home: sh.home === '1' };
-    }).filter(Boolean).sort((a, b) => a.origin - b.origin);
+      if (!o) return;
+      list.push({ id: e.id, evs: [{ id: e.id, date: fromYmd(o) }], title: e.summary || '기념일', origin: fromYmd(o), home: sh.home === '1' });
+    });
+    state.anniv = list.sort((a, b) => a.origin - b.origin);
+    // 음력 기념일은 해마다 따로 만들어 두므로, 앞으로 2년 안에 끊기면 9년 뒤까지 채워 둔다
+    const thisY = new Date().getFullYear();
+    for (const g of state.anniv.filter(x => x.lunar)) {
+      const have = new Set(g.evs.map(x => x.date.getFullYear()));
+      if (Math.max(...have) >= thisY + 2) continue;
+      for (let y = thisY; y <= thisY + 9; y++) {
+        if (have.has(y)) continue;
+        const dt = lunarToSolar(y, g.lm, g.ld); if (!dt) continue;
+        try { const r = await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body: lunarBody(g.title, g.lm, g.ld, g.grp, dt, g.home) }); g.evs.push({ id: r.id, date: dt }); } catch (e) { break; }
+      }
+    }
+  }
+  function annivReminders() {
+    const overrides = [];
+    if (settings.eveOn) { const [eh, em] = settings.eveTime.split(':').map(Number); overrides.push({ method: 'popup', minutes: 1440 - (eh * 60 + em) }); }
+    return { useDefault: false, overrides };
+  }
+  function lunarBody(name, lm, ld, grp, date, home) {
+    return {
+      summary: name, description: `[기념일 음력 ${lm}/${ld}]`,
+      start: { date: ymd(date) }, end: { date: ymd(addDays(date, 1)) },
+      extendedProperties: { shared: { kind: 'anniv', lunar: '1', lm: String(lm), ld: String(ld), grp, origin: ymd(date), home: home ? '1' : '0' } },
+      reminders: annivReminders(),
+    };
   }
   async function loadLastYear() {
     const today = startOfDay(new Date()), key = ymd(today);
@@ -551,64 +603,85 @@
     if (!cal) { toast("'우리' 캘린더를 찾지 못했어요"); return; }
     const today = startOfDay(new Date());
     let editing = null, busy = false;
-    const until = (a) => {
-      let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
-      if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
-      return dayDiff(today, n);
-    };
-    const chipFor = (a) => a.home ? `${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째` : (until(a) === 0 ? 'D-Day' : `D-${until(a)}`);
+    let lunarForm = false, pendName = null;
+    const until = annivUntil;
+    const chipFor = (a) => (a.home && !a.lunar) ? `${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째` : (until(a) === 0 ? 'D-Day' : `D-${until(a)}`);
+    const smallFor = (a) => a.lunar ? `음력 ${a.lm}월 ${a.ld}일` : `${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}`;
+    const delAll = (a) => Promise.all(a.evs.map(x => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(x.id)}`, { method: 'DELETE' })));
+    const opts = (from, to, sel) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option value="${n}" ${n === sel ? 'selected' : ''}>${n}</option>`).join('');
     const $ = id => document.getElementById(id);
     const done = async (msg) => { try { await loadAnniv(); } catch {} if (msg) toast(msg); draw(); loadRange(); };
 
     function draw() {
       sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="an-title">
         <div class="grip"></div><h2 id="an-title">기념일</h2>
-        <div class="note">별표를 누르면 홈 화면에 보여요(최대 3개). 가장 오래된 별표 기념일은 '함께한 지 N일째'로 크게 나와요. 기념일은 '우리' 캘린더에 매년 반복으로 저장돼서 두 분 폰에 같이 보여요.</div>
+        <div class="note">별표를 누르면 홈 화면에 보여요(최대 3개). 가장 오래된 별표 기념일은 '함께한 지 N일째'로 크게 나와요(음력 기념일은 D-day 카드로 나와요). 기념일은 '우리' 캘린더에 매년 반복으로 저장돼서 두 분 폰에 같이 보여요.</div>
         <div id="an-list">${state.anniv.length ? state.anniv.map(a => `<div class="arow">
           <button class="star" data-star="${esc(a.id)}" aria-pressed="${a.home}" aria-label="${esc(a.title)} 홈에 표시">${ICON.star}</button>
-          <button class="aname" data-edit="${esc(a.id)}"><span>${esc(a.title)}</span><small>${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}</small></button>
+          <button class="aname" data-edit="${esc(a.id)}"><span>${esc(a.title)}</span><small>${smallFor(a)}</small></button>
           <span class="chip">${chipFor(a)}</span></div>`).join('') : '<div class="empty">아직 기념일이 없어요</div>'}</div>
-        <div class="field"><label for="an-name">${editing ? '기념일 수정' : '기념일 추가'}</label><input id="an-name" type="text" placeholder="예: 결혼기념일, 첫째 생일" value="${esc(editing ? editing.title : '')}"></div>
-        <div class="field"><label for="an-date">날짜 (처음 시작한 날)</label><input id="an-date" type="date" value="${editing ? ymd(editing.origin) : ''}"></div>
+        <div class="field"><label for="an-name">${editing ? '기념일 수정' : '기념일 추가'}</label><input id="an-name" type="text" placeholder="예: 결혼기념일, 첫째 생일" value="${esc(pendName != null ? pendName : (editing ? editing.title : ''))}"></div>
+        <label class="check"><input type="checkbox" id="an-lunar" ${lunarForm ? 'checked' : ''}>음력으로 해마다 (생일·제사)</label>
+        ${lunarForm ? `<div class="row"><div class="field"><label for="an-lm">음력 월</label><select id="an-lm">${opts(1, 12, editing && editing.lunar ? editing.lm : 1)}</select></div><div class="field"><label for="an-ld">음력 일</label><select id="an-ld">${opts(1, 30, editing && editing.lunar ? editing.ld : 1)}</select></div></div><div class="hint">해마다 그 음력 날짜에 맞는 양력 날에 표시돼요. 윤달은 지원하지 않아요.</div>`
+        : `<div class="field"><label for="an-date">날짜 (처음 시작한 날)</label><input id="an-date" type="date" value="${editing && !editing.lunar ? ymd(editing.origin) : ''}"></div>`}
         <div class="actions">${editing ? '<button class="danger" id="an-del">삭제</button>' : ''}<button class="ghost" id="an-close">${editing ? '취소' : '닫기'}</button><button class="primary" id="an-save">${editing ? '저장' : '추가'}</button></div>
       </div></div>`;
       $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
-      $('an-close').onclick = () => { if (editing) { editing = null; draw(); } else closeSheet(); };
-      sheetRoot.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editing = state.anniv.find(a => a.id === b.dataset.edit) || null; draw(); });
+      $('an-lunar').onchange = () => { pendName = $('an-name').value; lunarForm = $('an-lunar').checked; draw(); };
+      $('an-close').onclick = () => { if (editing) { editing = null; lunarForm = false; pendName = null; draw(); } else closeSheet(); };
+      sheetRoot.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editing = state.anniv.find(a => a.id === b.dataset.edit) || null; lunarForm = !!(editing && editing.lunar); pendName = null; draw(); });
       sheetRoot.querySelectorAll('[data-star]').forEach(b => b.onclick = async () => {
         if (busy) return; busy = true;
         const cur = state.anniv.find(a => a.id === b.dataset.star); if (!cur) { busy = false; return; }
         const on = !cur.home;
         if (on && state.anniv.filter(a => a.home).length >= 3) { toast('홈에는 기념일을 3개까지 표시할 수 있어요'); busy = false; return; }
-        const setHome = (a, v) => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0' } } } });
+        const setHome = (a, v) => Promise.all(a.evs.map(x => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(x.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: a.lunar
+          ? { kind: 'anniv', lunar: '1', lm: String(a.lm), ld: String(a.ld), grp: a.grp, origin: ymd(x.date), home: v ? '1' : '0' }
+          : { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0' } } } })));
         try { await setHome(cur, on); await done(on ? '홈 화면에 표시해요' : null); }
         catch (e) { if (e.message !== 'reauth') toast(e.message); }
         busy = false;
       });
       $('an-save').onclick = async () => {
         if (busy) return;
-        const name = $('an-name').value.trim(), date = $('an-date').value;
+        const name = $('an-name').value.trim();
         if (!name) { toast('기념일 이름을 입력해 주세요'); $('an-name').focus(); return; }
-        if (!date) { toast('날짜를 골라 주세요'); return; }
         busy = true; $('an-save').disabled = true;
         try {
-          if (editing) {
-            await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body: annivBody(name, date, editing.home) });
+          if (lunarForm) {
+            const lm = +$('an-lm').value, ld = +$('an-ld').value;
+            const home = editing ? editing.home : !state.anniv.some(a => a.home);
+            const grp = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+            $('an-save').textContent = '저장 중…';
+            if (editing) await delAll(editing);
+            let made = 0;
+            for (let y = today.getFullYear(); y <= today.getFullYear() + 9; y++) {
+              const dt = lunarToSolar(y, lm, ld); if (!dt || dt < today) continue;
+              await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body: lunarBody(name, lm, ld, grp, dt, home) }); made++;
+            }
+            if (!made) throw new Error('이 음력 날짜를 양력으로 바꾸지 못했어요');
           } else {
-            const body = annivBody(name, date, !state.anniv.some(a => a.home));
-            body.recurrence = ['RRULE:FREQ=YEARLY'];
-            const overrides = [];
-            if (settings.eveOn) { const [eh, em] = settings.eveTime.split(':').map(Number); overrides.push({ method: 'popup', minutes: 1440 - (eh * 60 + em) }); }
-            body.reminders = { useDefault: false, overrides };
-            await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
+            const date = $('an-date').value;
+            if (!date) { toast('날짜를 골라 주세요'); busy = false; $('an-save').disabled = false; return; }
+            if (editing && editing.lunar) {
+              await delAll(editing);
+              const body = annivBody(name, date, editing.home); body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
+              await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
+            } else if (editing) {
+              await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body: annivBody(name, date, editing.home) });
+            } else {
+              const body = annivBody(name, date, !state.anniv.some(a => a.home));
+              body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
+              await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
+            }
           }
-          editing = null; await done('저장했어요');
-        } catch (e) { if (e.message !== 'reauth') toast(e.message); }
+          editing = null; lunarForm = false; pendName = null; await done('저장했어요');
+        } catch (e) { if (e.message !== 'reauth') toast(e.message); $('an-save') && ($('an-save').disabled = false); }
         busy = false;
       };
       if (editing) $('an-del').onclick = async () => {
         if (!window.confirm(`'${editing.title}' 기념일을 삭제할까요?\n구글 캘린더에서도 지워지고, 배우자 화면에서도 사라져요.`)) return;
-        try { await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'DELETE' }); editing = null; await done('삭제했어요'); }
+        try { await delAll(editing); editing = null; lunarForm = false; await done('삭제했어요'); }
         catch (e) { if (e.message !== 'reauth') toast(e.message); }
       };
     }
@@ -626,8 +699,8 @@
     const f = src ? {
       title: src.title, date: ymd(src.start), endDate: src.allDay ? ymd(lastDay(src)) : ymd(src.end), allDay: src.allDay,
       start: src.allDay ? '10:00' : hm(src.start), end: src.allDay ? '11:00' : hm(src.end),
-      cal: src.cal.key, owner: src.owner, memo: src.memo, location: src.location,
-    } : { title: '', date: ymd(baseDay), endDate: ymd(baseDay), allDay: true, start: '10:00', end: '11:00', cal: state.calendars[0]?.key || 'us', owner: null, memo: '', location: '' };
+      cal: src.cal.key, owner: src.owner, memo: src.memo, location: src.location, chk: src.chk ? src.chk.i.join('\n') : '',
+    } : { title: '', date: ymd(baseDay), endDate: ymd(baseDay), allDay: true, start: '10:00', end: '11:00', cal: state.calendars[0]?.key || 'us', owner: null, memo: '', location: '', chk: '' };
     let titleTouched = false;
 
     sheetRoot.innerHTML = `<div class="scrim" id="scrim">
@@ -662,6 +735,8 @@
         </div></div>
         <div class="field"><label for="f-loc">장소</label><input id="f-loc" type="text" value="${esc(f.location)}"></div>
         <div class="field"><label for="f-memo">메모</label><textarea id="f-memo">${esc(f.memo)}</textarea></div>
+        <div class="field"><label for="f-chk">준비물 (한 줄에 하나씩)</label><textarea id="f-chk" placeholder="예: 물통&#10;여벌 옷">${esc(f.chk)}</textarea></div>
+        ${!isNew && ev.chk ? `<div class="field"><span class="lbl">준비물 체크 (누르면 바로 저장돼요)</span><div id="chk-list">${ev.chk.i.map((t, i) => `<label class="check"><input type="checkbox" data-chk="${i}" ${ev.chk.d.includes(t) ? 'checked' : ''}>${esc(t)}</label>`).join('')}</div></div>` : ''}
         <div><button class="text-btn" id="saveTpl" type="button">★ 자주 쓰는 일정으로 저장</button></div>
         ${isNew ? `<div class="note" id="remind-note"></div>` : ''}
         <div class="actions">
@@ -775,6 +850,13 @@
       try { recog.start(); } catch { recog = null; }
     }
 
+    if (!isNew && ev.chk) $('chk-list').onchange = async () => {
+      const done = Array.from($('chk-list').querySelectorAll('input')).filter(x => x.checked).map(x => ev.chk.i[+x.dataset.chk]);
+      try {
+        await api(`/calendars/${encodeURIComponent(ev.cal.id)}/events/${encodeURIComponent(ev.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: { chk: JSON.stringify({ i: ev.chk.i, d: done }) } } } });
+        ev.chk.d = done; render();
+      } catch (e) { if (e.message !== 'reauth') toast(e.message); }
+    };
     $('save').onclick = async () => {
       const title = $('f-title').value.trim();
       if (!title) { toast('제목을 입력해 주세요'); $('f-title').focus(); return; }
@@ -787,6 +869,12 @@
         location: $('f-loc').value.trim(),
         description: [f.owner ? `[담당: ${f.owner}]` : '', $('f-memo').value.trim()].filter(Boolean).join('\n') || '',
       };
+      const chkItems = $('f-chk').value.split('\n').map(x => x.trim()).filter(Boolean);
+      if (chkItems.length) {
+        const chkVal = JSON.stringify({ i: chkItems, d: ((ev && ev.chk && ev.chk.d) || []).filter(t => chkItems.includes(t)) });
+        if (chkVal.length > 1000) { toast('준비물이 너무 많아요. 조금 줄여 주세요'); return; }
+        body.extendedProperties = { shared: { chk: chkVal } };
+      } else if (!isNew && ev.chk) body.extendedProperties = { shared: { chk: null } };
       let startDt, endDt = null;
       if (allDay) {
         startDt = fromYmd(date);
@@ -851,6 +939,74 @@
         toast('삭제했어요'); closeSheet(); loadRange();
       } catch (e) { if (e.message !== 'reauth') toast(e.message); }
     };
+  }
+
+  // ================= 여러 일정 붙여넣기 =================
+  function openBulk() {
+    let calKey = state.calendars[0]?.key || 'us', rows = [];
+    const $ = id => document.getElementById(id);
+    const pad = n => String(n).padStart(2, '0');
+    const HAS_DATE = /\d{1,2}\s*[\/.월]\s*\d{1,2}|\d{4}\s*[.\-/년]|오늘|내일|낼|모레|글피|요일/;
+    sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="bk-title">
+      <div class="grip"></div><h2 id="bk-title">여러 일정 붙여넣기</h2>
+      <div class="note">카톡이나 학교 안내문에서 복사한 일정을 붙여넣으세요. 한 줄에 일정 하나씩, 날짜가 들어 있는 줄만 읽어요.<br>예) 12/24(수) 겨울방학식 · 1월 5일 오후 3시 둘째 소아과</div>
+      <div class="field"><label for="bk-text">붙여넣기</label><textarea id="bk-text" style="height:120px"></textarea></div>
+      <div class="field"><span class="lbl">캘린더 (줄에 이름이 있으면 그 캘린더로)</span><div class="pills" id="bk-cal">${state.calendars.map(c => `<button class="pill" data-cal="${c.key}" aria-pressed="${calKey === c.key}"><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</button>`).join('')}</div></div>
+      <div id="bk-list" role="status"></div>
+      <div class="actions"><button class="ghost" id="bk-close">닫기</button><button class="primary" id="bk-save" disabled>등록</button></div>
+    </div></div>`;
+    const calOf = (r) => state.calendars.find(c => c.label === r.p.calName) || state.calendars.find(c => c.key === calKey);
+    const draw = () => {
+      $('bk-list').innerHTML = rows.length ? rows.map((r, i) => {
+        const p = r.p, c = calOf(r);
+        const when = `${md(p.date)}${p.endDate ? ' – ' + md(p.endDate) : ''}${p.allDay ? '' : ' ' + timeLabel(new Date(2000, 0, 1, p.start.h, p.start.m))}`;
+        return `<label class="check" style="align-items:flex-start"><input type="checkbox" data-row="${i}" ${r.on ? 'checked' : ''}><span><b>${esc(p.title || r.line)}</b><br><small style="color:var(--muted)">${when} · ${esc(c ? c.label : '')}</small></span></label>`;
+      }).join('') : '<div class="empty">날짜가 들어 있는 줄이 아직 없어요</div>';
+      const n = rows.filter(r => r.on).length;
+      $('bk-save').disabled = !n; $('bk-save').textContent = n ? `${n}개 등록` : '등록';
+      $('bk-list').querySelectorAll('[data-row]').forEach(x => x.onchange = () => { rows[+x.dataset.row].on = x.checked; draw(); });
+    };
+    const parse = () => {
+      rows = $('bk-text').value.split(/\n+/).map(l => l.trim()).filter(Boolean).map(line => {
+        const norm = line.replace(/\(([월화수목금토일])\)/g, ' ').replace(/^(\d{1,2})\.\s*(\d{1,2})\.?(?=\s)/, '$1/$2');
+        if (!HAS_DATE.test(norm)) return null;
+        return { line, p: window.parseKo(' ' + norm + ' ', new Date(), state.calendars.map(c => c.label)), on: true };
+      }).filter(Boolean);
+      draw();
+    };
+    $('bk-text').oninput = parse;
+    $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+    $('bk-close').onclick = closeSheet;
+    $('bk-cal').onclick = (e) => { const b = e.target.closest('[data-cal]'); if (!b) return; calKey = b.dataset.cal; $('bk-cal').querySelectorAll('[data-cal]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); draw(); };
+    $('bk-save').onclick = async () => {
+      const todo = rows.filter(r => r.on); if (!todo.length) return;
+      $('bk-save').disabled = true; let ok = 0;
+      for (const r of todo) {
+        const p = r.p, cal = calOf(r); if (!cal) continue;
+        const date = ymd(p.date), endD = p.endDate ? ymd(p.endDate) : date;
+        const body = { summary: p.title || r.line, description: p.owner ? `[담당: ${p.owner}]` : '' };
+        let startDt;
+        if (p.allDay) { startDt = fromYmd(date); body.start = { date }; body.end = { date: ymd(addDays(fromYmd(endD), 1)) }; }
+        else {
+          const st = `${pad(p.start.h)}:${pad(p.start.m)}`, e = p.end || { h: (p.start.h + 1) % 24, m: p.start.m };
+          startDt = new Date(`${date}T${st}:00`); let endDt = new Date(`${endD}T${pad(e.h)}:${pad(e.m)}:00`);
+          if (endDt <= startDt) endDt = new Date(startDt.getTime() + 3600000);
+          body.start = { dateTime: `${date}T${st}:00`, timeZone: TZ }; body.end = { dateTime: `${ymd(endDt)}T${hm(endDt)}:00`, timeZone: TZ };
+        }
+        const overrides = [];
+        if (settings.beforeOn && !p.allDay) overrides.push({ method: 'popup', minutes: 30 });
+        if (settings.eveOn) {
+          const [eh, em] = settings.eveTime.split(':').map(Number);
+          const eve = addDays(startOfDay(startDt), -1); eve.setHours(eh, em, 0, 0);
+          const mins = Math.round((startDt - eve) / 60000); if (mins > 0 && mins <= 40320) overrides.push({ method: 'popup', minutes: mins });
+        }
+        body.reminders = { useDefault: false, overrides };
+        try { await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body }); ok++; $('bk-save').textContent = `${ok}/${todo.length}…`; }
+        catch (e) { if (e.message === 'reauth') return; toast(e.message); break; }
+      }
+      closeSheet(); toast(`${ok}개 일정을 등록했어요`); loadRange();
+    };
+    draw();
   }
 
   // 같은 시간에 이미 있는 일정 찾기 (시간이 정해진 일정만)
@@ -971,6 +1127,7 @@
         <div class="pills" id="s-mode">${modes.map(([k, l]) => `<button class="pill" data-mode="${k}" aria-pressed="${settings.mode === k}">${l}</button>`).join('')}</div>
       </div>
       <div class="field"><span class="lbl">기념일</span><div><button class="text-btn" id="s-anniv">기념일 추가·수정</button></div></div>
+      <div class="field"><span class="lbl">일정 한꺼번에 등록</span><div><button class="text-btn" id="s-bulk">여러 일정 붙여넣기 (카톡·학사일정)</button></div></div>
       <div class="field"><span class="lbl">기본 알림 (이 폰에서 새로 등록하는 일정에 적용)</span>
         <label class="check"><input type="checkbox" id="s-eve" ${settings.eveOn ? 'checked' : ''}>전날 알림</label>
         <input type="time" id="s-evetime" value="${settings.eveTime}" aria-label="전날 알림 시간" style="height:46px;padding:0 12px;border-radius:12px;border:1px solid var(--input-line);background:var(--card);font-size:15px">
@@ -993,6 +1150,7 @@
       $('s-mode').querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
     };
     $('s-anniv').onclick = openAnniv;
+    $('s-bulk').onclick = openBulk;
     const drawTpls = () => {
       const a = tpls();
       $('s-tpls').innerHTML = a.length
@@ -1022,7 +1180,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 8;
+  const APP_VERSION = 9;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
