@@ -47,6 +47,25 @@
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function plainText(html) { const div = document.createElement('div'); div.innerHTML = String(html || '').replace(/<br\s*\/?>/gi, '\n'); return div.textContent || ''; }
 
+  function dayDiff(a, b) { return Math.round((startOfDay(b) - startOfDay(a)) / 86400000); }
+  // 일정의 마지막 날 (종일 일정의 끝은 '다음 날 0시'로 저장돼 있어서 하루 뺀다)
+  function lastDay(ev) {
+    const s = startOfDay(ev.start);
+    let e = startOfDay(ev.end);
+    if (+ev.end > +ev.start && +ev.end === +e) e = addDays(e, -1);
+    return e < s ? s : e;
+  }
+  function spanDays(ev) { return dayDiff(ev.start, lastDay(ev)) + 1; }
+  function md(d) { return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`; }
+  function whenLabel(ev, day) {
+    const n = spanDays(ev);
+    if (n === 1) return ev.allDay ? '하루 종일' : timeLabel(ev.start);
+    const k = day ? dayDiff(ev.start, day) + 1 : 0;
+    const tail = ` · ${n}일간${k ? ` (${k}일째)` : ''}`;
+    if (ev.allDay) return `${md(ev.start)} – ${md(lastDay(ev))}${tail}`;
+    return `${md(ev.start)} ${timeLabel(ev.start)} – ${md(ev.end)} ${timeLabel(ev.end)}${tail}`;
+  }
+
   function viewRange() {
     const a = state.anchor;
     if (state.view === 'week') { const s = mondayOf(a); return [s, addDays(s, 7)]; }
@@ -234,10 +253,10 @@
     const cls = sameDay(d, now) ? 'today' : (hol ? 'holiday' : d.getDay() === 0 ? 'sun' : '');
     const evs = eventsOn(d);
     return `<section class="day ${cls}"><h2>${dayLabel(d)}${hol ? `<span class="hol">${esc(hol)}</span>` : ''}</h2>
-      ${evs.length ? evs.map(card).join('') : '<div class="empty">일정 없음</div>'}</section>`;
+      ${evs.length ? evs.map(e => card(e, d)).join('') : '<div class="empty">일정 없음</div>'}</section>`;
   }
-  function card(ev) {
-    const time = ev.allDay ? '하루 종일' : timeLabel(ev.start);
+  function card(ev, day) {
+    const time = whenLabel(ev, day);
     return `<button class="card" data-ev="${esc(ev.cal.key)}|${esc(ev.id)}">
       <span class="bar" style="background:${ev.cal.color}"></span>
       <span class="body"><span class="main">
@@ -252,15 +271,40 @@
   }
   function renderMonth() {
     const a = state.anchor, [from] = viewRange(), now = new Date();
+    const weeks = addDays(from, 35).getMonth() === a.getMonth() ? 6 : 5;
     let cells = '';
-    for (let i = 0; i < 42; i++) {
-      const d = addDays(from, i);
-      if (i === 35 && d.getMonth() !== a.getMonth()) break;
-      const evs = eventsOn(d), hol = state.holidays.get(ymd(d));
-      const cls = [d.getMonth() !== a.getMonth() && 'out', d.getDay() === 0 && 'sun', hol && 'hol', sameDay(d, now) && 'today', sameDay(d, state.selDay) && 'sel'].filter(Boolean).join(' ');
-      const shown = evs.slice(0, 3).map(e => `<span class="ev" style="background:${e.cal.color}">${esc(e.title)}</span>`).join('');
-      cells += `<button class="cell ${cls}" data-day="${ymd(d)}" aria-label="${d.getMonth() + 1}월 ${d.getDate()}일 일정 ${evs.length}개${hol ? ', ' + esc(hol) : ''}">
-        <span class="n">${d.getDate()}</span>${shown}${evs.length > 3 ? `<span class="more">+${evs.length - 3}</span>` : ''}</button>`;
+    for (let w = 0; w < weeks; w++) {
+      const ws = addDays(from, w * 7), we = addDays(ws, 7);
+      // 이번 주에 걸친 일정을 막대(칸 범위)로 만들고, 겹치지 않게 줄(lane)을 배정
+      const segs = state.events
+        .filter(e => startOfDay(e.start) < we && lastDay(e) >= ws)
+        .sort((x, y) => (startOfDay(x.start) - startOfDay(y.start)) || (spanDays(y) - spanDays(x)) || (y.allDay - x.allDay) || (x.start - y.start))
+        .map(e => {
+          const sd = startOfDay(e.start), ld = lastDay(e);
+          return { e, c0: sd < ws ? 0 : dayDiff(ws, sd), c1: ld >= we ? 6 : dayDiff(ws, ld), l: sd < ws, r: ld >= we };
+        });
+      const ends = [];
+      segs.forEach(sg => {
+        let L = ends.findIndex(x => x < sg.c0);
+        if (L < 0) { L = ends.length; ends.push(0); }
+        ends[L] = sg.c1; sg.lane = L;
+      });
+      const lanes = Math.min(3, ends.length);
+      for (let c = 0; c < 7; c++) {
+        const d = addDays(ws, c), evs = eventsOn(d), hol = state.holidays.get(ymd(d));
+        const cls = [d.getMonth() !== a.getMonth() && 'out', d.getDay() === 0 && 'sun', hol && 'hol', sameDay(d, now) && 'today', sameDay(d, state.selDay) && 'sel'].filter(Boolean).join(' ');
+        let inner = `<span class="n">${d.getDate()}</span>`;
+        for (let L = 0; L < lanes; L++) {
+          const sg = segs.find(x => x.lane === L && x.c0 === c);
+          if (sg) {
+            const k = sg.c1 - c + 1, cut = (sg.l ? 0 : 2) + (sg.r ? 0 : 2);
+            inner += `<span class="ev bar${sg.l ? ' l' : ''}${sg.r ? ' r' : ''}" style="background:${sg.e.cal.color};width:calc(${k * 100}% - ${cut}px)">${esc(sg.e.title)}</span>`;
+          } else inner += '<span class="ev gap"></span>';
+        }
+        const more = segs.filter(x => x.lane >= 3 && x.c0 <= c && x.c1 >= c).length;
+        if (more) inner += `<span class="more">+${more}</span>`;
+        cells += `<div class="cell ${cls}" role="button" tabindex="0" data-day="${ymd(d)}" aria-label="${d.getMonth() + 1}월 ${d.getDate()}일 일정 ${evs.length}개${hol ? ', ' + esc(hol) : ''}">${inner}</div>`;
+      }
     }
     return `<div class="month">
       <div class="wk wk-head">${DOW.map(x => `<div>${x}</div>`).join('')}</div>
@@ -270,8 +314,13 @@
   }
   function renderYear() {
     const y = state.anchor.getFullYear(), now = new Date();
-    const byDay = new Map();
-    state.events.forEach(e => { const k = ymd(e.start); if (!byDay.has(k)) byDay.set(k, e.cal.color); });
+    const byDay = new Map(), startCount = new Map();
+    const yFrom = new Date(y, 0, 1), yTo = new Date(y, 11, 31);
+    state.events.forEach(e => {
+      const sd = startOfDay(e.start), ld = lastDay(e);
+      for (let d = sd < yFrom ? yFrom : sd; d <= ld && d <= yTo; d = addDays(d, 1)) { const k = ymd(d); if (!byDay.has(k)) byDay.set(k, e.cal.color); }
+      const k = ymd(sd); startCount.set(k, (startCount.get(k) || 0) + 1);
+    });
     let html = '<div class="year">';
     for (let mo = 0; mo < 12; mo++) {
       const first = new Date(y, mo, 1), days = new Date(y, mo + 1, 0).getDate();
@@ -279,7 +328,7 @@
       let count = 0;
       for (let d = 1; d <= days; d++) {
         const dt = new Date(y, mo, d), k = ymd(dt), color = byDay.get(k);
-        if (color) count += state.events.filter(e => sameDay(e.start, dt)).length;
+        count += startCount.get(k) || 0;
         const cls = [color && 'has', (dt.getDay() === 0 || state.holidays.has(k)) && !color && 's', sameDay(dt, now) && 'td'].filter(Boolean).join(' ');
         g += `<span class="${cls}"${color ? ` style="background:${color}"` : ''}>${d}</span>`;
       }
@@ -311,7 +360,10 @@
       if (state.view === 'month') state.selDay = startOfDay(state.anchor);
       loadRange();
     });
-    app.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { state.selDay = fromYmd(b.dataset.day); render(); });
+    app.querySelectorAll('[data-day]').forEach(b => {
+      b.onclick = () => { state.selDay = fromYmd(b.dataset.day); render(); };
+      b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); b.click(); } };
+    });
     app.querySelectorAll('[data-month]').forEach(b => b.onclick = () => {
       state.view = 'month'; store.set('view', 'month');
       state.anchor = new Date(state.anchor.getFullYear(), +b.dataset.month, 1);
@@ -334,10 +386,10 @@
     const isNew = !ev;
     const baseDay = opts.day || startOfDay(new Date());
     const f = ev ? {
-      title: ev.title, date: ymd(ev.start), allDay: ev.allDay,
+      title: ev.title, date: ymd(ev.start), endDate: ev.allDay ? ymd(lastDay(ev)) : ymd(ev.end), allDay: ev.allDay,
       start: ev.allDay ? '10:00' : hm(ev.start), end: ev.allDay ? '11:00' : hm(ev.end),
       cal: ev.cal.key, owner: ev.owner, memo: ev.memo, location: ev.location,
-    } : { title: '', date: ymd(baseDay), allDay: true, start: '10:00', end: '11:00', cal: state.calendars[0]?.key || 'us', owner: null, memo: '', location: '' };
+    } : { title: '', date: ymd(baseDay), endDate: ymd(baseDay), allDay: true, start: '10:00', end: '11:00', cal: state.calendars[0]?.key || 'us', owner: null, memo: '', location: '' };
     let titleTouched = false;
 
     sheetRoot.innerHTML = `<div class="scrim" id="scrim">
@@ -351,8 +403,12 @@
         <div class="hint" id="hint">한 줄로 쓰거나 마이크를 누르고 말하면 아래 칸이 자동으로 채워져요.</div>` : ''}
         <div class="field"><label for="f-title">제목</label><input id="f-title" type="text" value="${esc(f.title)}"></div>
         <div class="row">
-          <div class="field"><label for="f-date">날짜</label><input id="f-date" type="date" value="${f.date}"></div>
+          <div class="field"><label for="f-date">시작 날짜</label><input id="f-date" type="date" value="${f.date}"></div>
+          <div class="field"><label for="f-enddate">끝 날짜</label><input id="f-enddate" type="date" value="${f.endDate}" min="${f.date}"></div>
+        </div>
+        <div class="row" style="align-items:center">
           <label class="check" style="flex:0 0 auto"><input id="f-allday" type="checkbox" ${f.allDay ? 'checked' : ''}>하루 종일</label>
+          <div class="hint" id="span-note" style="margin:0" role="status"></div>
         </div>
         <div class="row" id="time-row" ${f.allDay ? 'hidden' : ''}>
           <div class="field"><label for="f-start">시작</label><input id="f-start" type="time" value="${f.start}"></div>
@@ -386,6 +442,27 @@
     };
     refreshNote();
 
+    // 시작·끝 날짜: 시작을 바꾸면 기간 길이를 유지한 채 끝도 같이 움직이고, 끝이 시작보다 앞서면 맞춰 줌
+    let lastStart = f.date;
+    const syncSpan = () => {
+      const s = $('f-date').value, e = $('f-enddate').value;
+      $('f-enddate').min = s;
+      const n = s && e ? dayDiff(fromYmd(s), fromYmd(e)) + 1 : 1;
+      $('span-note').textContent = n > 1 ? `${n}일간 (${md(fromYmd(s))} – ${md(fromYmd(e))})` : '';
+    };
+    const setDates = (s, e) => { $('f-date').value = s; $('f-enddate').value = e || s; lastStart = s; syncSpan(); };
+    $('f-date').onchange = () => {
+      const s = $('f-date').value; if (!s) return;
+      const dur = Math.max(0, dayDiff(fromYmd(lastStart), fromYmd($('f-enddate').value || lastStart))) || 0;
+      setDates(s, ymd(addDays(fromYmd(s), dur)));
+    };
+    $('f-enddate').onchange = () => {
+      const s = $('f-date').value, e = $('f-enddate').value;
+      if (!e || e < s) $('f-enddate').value = s;
+      syncSpan();
+    };
+    syncSpan();
+
     $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
     $('cancel').onclick = closeSheet;
     $('f-allday').onchange = () => { $('time-row').hidden = $('f-allday').checked; refreshNote(); };
@@ -401,7 +478,7 @@
     const applyQuick = (text) => {
       const p = window.parseKo(text, new Date(), state.calendars.map(c => c.label));
       if (!titleTouched) $('f-title').value = p.title;
-      $('f-date').value = ymd(p.date);
+      setDates(ymd(p.date), p.endDate ? ymd(p.endDate) : ymd(p.date));
       $('f-allday').checked = p.allDay; $('time-row').hidden = p.allDay;
       if (!p.allDay) {
         const pad = n => String(n).padStart(2, '0');
@@ -444,6 +521,7 @@
       const title = $('f-title').value.trim();
       if (!title) { toast('제목을 입력해 주세요'); $('f-title').focus(); return; }
       const date = $('f-date').value, allDay = $('f-allday').checked;
+      let endDate = $('f-enddate').value || date; if (endDate < date) endDate = date;
       const cal = state.calendars.find(c => c.key === f.cal);
       if (!cal) { toast('캘린더를 골라주세요'); return; }
       const body = {
@@ -454,14 +532,18 @@
       let startDt;
       if (allDay) {
         startDt = fromYmd(date);
-        body.start = { date }; body.end = { date: ymd(addDays(startDt, 1)) };
+        body.start = { date }; body.end = { date: ymd(addDays(fromYmd(endDate), 1)) };
       } else {
         const st = $('f-start').value || '10:00'; let en = $('f-end').value || st;
         startDt = new Date(`${date}T${st}:00`);
-        let endDt = new Date(`${date}T${en}:00`);
+        let endDt = new Date(`${endDate}T${en}:00`);
         if (endDt <= startDt) endDt = new Date(startDt.getTime() + 3600000);
         body.start = { dateTime: `${date}T${st}:00`, timeZone: TZ };
         body.end = { dateTime: `${ymd(endDt)}T${hm(endDt)}:00`, timeZone: TZ };
+      }
+      if (!isNew && ev.allDay !== allDay) {   // 종일 ↔ 시간 일정 전환: 옛 값을 비워야 구글이 받아 줌
+        if (allDay) { body.start.dateTime = null; body.start.timeZone = null; body.end.dateTime = null; body.end.timeZone = null; }
+        else { body.start.date = null; body.end.date = null; }
       }
       if (isNew) {
         const overrides = [];
@@ -574,7 +656,7 @@
         if (f.cal && ev.cal.key !== f.cal) return false;
         if (f.owner && ev.owner !== f.owner) return false;
         if (f.when === 'past' && ev.start >= now) return false;
-        if (f.when === 'future' && ev.start < startOfDay(now)) return false;
+        if (f.when === 'future' && lastDay(ev) < startOfDay(now)) return false;
         if (!terms.length) return true;
         const hay = norm(ev.title + ' ' + ev.memo + ' ' + ev.location + ' ' + (ev.owner || ''));
         return terms.every(t => hay.includes(t));
@@ -637,7 +719,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 4;
+  const APP_VERSION = 5;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });

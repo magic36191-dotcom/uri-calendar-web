@@ -43,13 +43,18 @@ header h1 { margin: 0; font-size: 24px; font-weight: 700; white-space: nowrap; }
 .wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .wk-head div { text-align: center; font-size: 12px; color: var(--muted); padding: 4px 0; }
 .wk-head div:first-child { color: var(--red); }
-.cell { min-height: 64px; border: 0; background: none; border-top: 1px solid var(--line); padding: 4px 2px; display: flex; flex-direction: column; align-items: stretch; gap: 2px; cursor: pointer; text-align: left; min-width: 0; }
+.cell { min-height: 64px; border-top: 1px solid var(--line); padding: 4px 0; display: flex; flex-direction: column; align-items: stretch; gap: 2px; cursor: pointer; text-align: left; min-width: 0; }
 .cell .n { align-self: center; font-size: 13px; width: 26px; height: 26px; line-height: 26px; text-align: center; border-radius: 13px; }
 .cell.out .n { color: #B4B4AF; }
 .cell.sun .n, .cell.hol .n { color: var(--red); }
 .cell.today .n { background: var(--blue); color: #fff; font-weight: 700; }
 .cell.sel { background: #EEF2FF; border-radius: 10px; }
-.cell .ev { font-size: 10px; line-height: 14px; border-radius: 3px; padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: clip; color: #fff; }
+.cell .ev { font-size: 10px; line-height: 14px; border-radius: 3px; padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: clip; color: #fff; height: 14px; margin: 0 2px; }
+/* 여러 날에 걸친 일정은 시작 칸에서 시작해 이어지는 칸까지 한 막대로 그림 */
+.cell .ev.bar { position: relative; z-index: 1; pointer-events: none; }
+.cell .ev.l { margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.cell .ev.r { margin-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.cell .ev.gap { visibility: hidden; }
 .cell .more { font-size: 10px; color: var(--muted); text-align: center; }
 .month-list { padding: 14px 8px 0; }
 
