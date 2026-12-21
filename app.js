@@ -157,6 +157,7 @@
     if (r.status === 401) { expire(); throw new Error('reauth'); }
     if (!r.ok) {
       let msg = ''; try { msg = (await r.json()).error?.message || ''; } catch {}
+      if (r.status === 403 && /insufficient authentication scopes/i.test(msg)) { store.del('signedIn'); expire(); toast('구글 권한이 부족해요. 로그인 창에서 모든 항목을 체크해 주세요'); throw new Error('reauth'); }
       throw new Error(`구글 캘린더 오류 (${r.status}) ${msg}`.trim());
     }
     return r.status === 204 ? null : r.json();
@@ -233,7 +234,7 @@
     app.innerHTML = `<div class="center">
       <img src="icon-192.png" width="72" height="72" alt="" style="border-radius:18px">
       <h1>우리집 캘린더</h1>
-      <p>${again ? '보안을 위해 1시간마다 한 번 눌러 다시 연결해요.<br>' : ''}구글 계정으로 로그인하면 공유 캘린더<br>'우리 · 첫째 · 둘째' 일정을 보여드려요.</p>
+      <p>${again ? '보안을 위해 1시간마다 한 번 눌러 다시 연결해요.<br>' : ''}구글 계정으로 로그인하면 공유 캘린더<br>'우리 · 첫째 · 둘째' 일정을 보여드려요.${again ? '' : '<br><small>구글 권한 창에서 모든 항목을 체크해 주세요.</small>'}</p>
       <button class="primary" id="login" style="margin-top:12px">${again ? '다시 연결' : '구글로 로그인'}</button>
     </div>`;
     document.getElementById('login').onclick = requestToken;
@@ -1021,7 +1022,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 7;
+  const APP_VERSION = 8;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
