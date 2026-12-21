@@ -268,6 +268,12 @@
   const HANG_SVG = '<svg class="hang" width="48" height="52" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 0v22" stroke="#B9A58C" stroke-width="2"/><ellipse cx="24" cy="30" rx="12" ry="8" fill="#E6C9A8"/><path d="M14 34c-6 4-8 12-6 16M24 36c0 6 0 10 2 14M34 34c6 4 8 12 6 16" stroke="#8CC59B" stroke-width="3.5" fill="none" stroke-linecap="round"/></svg>';
   const POT_SVG = '<svg class="pot" width="40" height="32" viewBox="0 0 40 32" aria-hidden="true"><path d="M8 14h24l-3 16H11z" fill="#E7B7A0"/><path d="M20 14c-6-2-9-8-8-13 6 1 9 6 8 13zM20 14c6-2 9-8 8-13-6 1-9 6-8 13z" fill="#9AD0A5"/></svg>';
 
+  function annivUntil(a) {
+    const today = startOfDay(new Date());
+    let n = new Date(today.getFullYear(), a.origin.getMonth(), a.origin.getDate());
+    if (n < today) n = new Date(today.getFullYear() + 1, a.origin.getMonth(), a.origin.getDate());
+    return dayDiff(today, n);
+  }
   function nextAnniv() {
     const today = startOfDay(new Date());
     let best = null;
@@ -282,7 +288,7 @@
   function homeScreen() {
     const now = new Date(), today = startOfDay(now), tomorrow = addDays(today, 1);
     const todays = eventsOn(today, true), tms = eventsOn(tomorrow, true);
-    const home = state.anniv.find(a => a.home), nx = nextAnniv();
+    const stars = state.anniv.filter(a => a.home).slice(0, 3), home = stars[0], rest = stars.slice(1), nx = stars.length === 1 ? nextAnniv() : null;
     const o = home && home.origin;
     const ly = state.lastYear.items;
     let h = `<header>
@@ -295,6 +301,7 @@
       ${home ? `<span class="sub">우리가 함께한 지</span><span class="big">${(dayDiff(o, today) + 1).toLocaleString('ko-KR')}일째</span>
       <button class="chip-btn" id="anniv">${esc(home.title)} · ${o.getFullYear()}.${o.getMonth() + 1}.${o.getDate()} ${ICON.pencil}</button>`
       : `<span class="sub">함께한 날을 세어 볼까요?</span><button class="chip-btn" id="anniv">+ 기념일 추가</button>`}
+      ${rest.length ? `<div class="tiles">${rest.map(a => { const d = annivUntil(a); return `<button class="tile" data-open-anniv><span class="tt">${esc(a.title)}</span><span class="td">${d === 0 ? 'D-Day' : 'D-' + d}</span><span class="ts">${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째</span></button>`; }).join('')}</div>` : ''}
       ${nx ? `<span class="sub" style="font-size:13px">다가오는 기념일 · ${esc(nx.title)} ${nx.d === 0 ? 'D-Day' : 'D-' + nx.d}</span>` : ''}
     </section>`;
     h += `<section class="scene" aria-label="우리 가족 방">
@@ -462,6 +469,7 @@
     on('reload', () => { state.lastYear = { key: '', items: [] }; loadAnniv().catch(() => {}).then(() => loadRange()); });
     on('search', openSearch);
     on('anniv', openAnniv);
+    app.querySelectorAll('[data-open-anniv]').forEach(b => b.onclick = openAnniv);
     on('go-cal', () => { state.view = 'week'; store.set('view', 'week'); state.anchor = new Date(); setTab('cal'); });
     on('tab-home', () => setTab('home'));
     on('tab-cal', () => setTab('cal'));
@@ -554,7 +562,7 @@
     function draw() {
       sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="an-title">
         <div class="grip"></div><h2 id="an-title">기념일</h2>
-        <div class="note">별표를 누르면 홈 화면에 '함께한 지 N일째'로 보여요. 기념일은 '우리' 캘린더에 매년 반복으로 저장돼서 두 분 폰에 같이 보여요.</div>
+        <div class="note">별표를 누르면 홈 화면에 보여요(최대 3개). 가장 오래된 별표 기념일은 '함께한 지 N일째'로 크게 나와요. 기념일은 '우리' 캘린더에 매년 반복으로 저장돼서 두 분 폰에 같이 보여요.</div>
         <div id="an-list">${state.anniv.length ? state.anniv.map(a => `<div class="arow">
           <button class="star" data-star="${esc(a.id)}" aria-pressed="${a.home}" aria-label="${esc(a.title)} 홈에 표시">${ICON.star}</button>
           <button class="aname" data-edit="${esc(a.id)}"><span>${esc(a.title)}</span><small>${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}</small></button>
@@ -569,9 +577,10 @@
       sheetRoot.querySelectorAll('[data-star]').forEach(b => b.onclick = async () => {
         if (busy) return; busy = true;
         const cur = state.anniv.find(a => a.id === b.dataset.star); if (!cur) { busy = false; return; }
-        const on = !cur.home, prev = state.anniv.find(a => a.home && a.id !== cur.id);
+        const on = !cur.home;
+        if (on && state.anniv.filter(a => a.home).length >= 3) { toast('홈에는 기념일을 3개까지 표시할 수 있어요'); busy = false; return; }
         const setHome = (a, v) => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0' } } } });
-        try { await Promise.all([setHome(cur, on), ...(on && prev ? [setHome(prev, false)] : [])]); await done(on ? '홈 화면에 표시해요' : null); }
+        try { await setHome(cur, on); await done(on ? '홈 화면에 표시해요' : null); }
         catch (e) { if (e.message !== 'reauth') toast(e.message); }
         busy = false;
       });
@@ -1012,7 +1021,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 6;
+  const APP_VERSION = 7;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
