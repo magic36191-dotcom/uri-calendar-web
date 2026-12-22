@@ -427,7 +427,8 @@
       ${['엄마', '아빠', '같이'].map(o => `<button class="pill" data-owner="${o}" aria-pressed="${state.owner === o}">${o} 담당</button>`).join('')}
     </div>`;
     html += bannerHtml();
-    html += `<div class="${state.loading ? 'loading' : ''}">` +
+    const sw = state.swipe; state.swipe = '';
+    html += `<div class="${state.loading ? 'loading' : ''} ${sw ? 'slide-' + sw : ''}">` +
       (state.view === 'week' ? renderWeek() : state.view === 'month' ? renderMonth() : renderYear()) + '</div>';
     return html;
   }
@@ -440,8 +441,10 @@
     app.innerHTML = (state.tab === 'home' ? homeScreen() : state.tab === 'shop' ? shopScreen() : calScreen()) + tabbarHtml();
     bindMain();
   }
-  function setTab(t) {
+  function setTab(t, fromPop) {
     state.tab = t;
+    if (t !== 'home' && !tabPushed) { history.pushState({ tab: 1 }, ''); tabPushed = true; }
+    else if (t === 'home' && tabPushed && !fromPop) { tabPushed = false; histBack(); }
     if (t === 'shop') { render(); loadShop().then(render).catch(e => { if (e.message !== 'reauth') toast(e.message); }); return; }
     if (t === 'home') state.anchor = new Date();
     loadRange();
@@ -834,7 +837,36 @@
       el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDatePicker(el); } });
     });
   }
-  new MutationObserver(() => enhanceDates(sheetRoot)).observe(sheetRoot, { childList: true, subtree: true });
+  // ---- 휴대폰 뒤로가기: 창(시트)이나 날짜 달력이 열려 있으면 앱이 닫히지 않고 그 창만 닫힘, 다른 탭이면 홈으로
+  let sheetPushed = false, tabPushed = false, dpPushed = false, dpCloser = null, ignorePop = 0;
+  function histBack() { ignorePop++; history.back(); }
+  function syncSheetHistory() {
+    const open = !!sheetRoot.innerHTML.trim();
+    if (open && !sheetPushed) { history.pushState({ sheet: 1 }, ''); sheetPushed = true; }
+    else if (!open && sheetPushed) { sheetPushed = false; histBack(); }
+  }
+  new MutationObserver(() => { enhanceDates(sheetRoot); syncSheetHistory(); }).observe(sheetRoot, { childList: true, subtree: true });
+  window.addEventListener('popstate', () => {
+    if (ignorePop) { ignorePop--; return; }
+    if (dpCloser) { dpPushed = false; dpCloser(true); return; }
+    if (sheetPushed) { sheetPushed = false; closeSheet(); return; }
+    if (tabPushed) { tabPushed = false; setTab('home', true); }
+  });
+  // ---- 달력 탭에서 좌우로 밀면 이전/다음 (왼쪽으로 밀면 다음, 오른쪽으로 밀면 이전)
+  let tch = null;
+  app.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || state.tab !== 'cal') { tch = null; return; }
+    const t = e.touches[0]; tch = { x: t.clientX, y: t.clientY, t: Date.now(), tg: e.target };
+  }, { passive: true });
+  app.addEventListener('touchend', (e) => {
+    const st = tch; tch = null;
+    if (!st || sheetRoot.innerHTML.trim() || document.querySelector('.dp-scrim')) return;
+    if (st.tg.closest && st.tg.closest('input, textarea, select')) return;
+    const t = e.changedTouches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || Date.now() - st.t > 800) return;
+    state.swipe = dx < 0 ? 'l' : 'r';
+    const b = document.getElementById(dx < 0 ? 'next' : 'prev'); if (b) b.click();
+  }, { passive: true });
   function openDatePicker(el) {
     if (document.querySelector('.dp-scrim')) return;
     const cur = el.value ? fromYmd(el.value) : null, min = el.min ? fromYmd(el.min) : null, today = startOfDay(new Date());
@@ -842,8 +874,13 @@
     let y = base.getFullYear(), m = base.getMonth(), view = 'day';
     const root = document.createElement('div'); root.className = 'dp-scrim'; document.body.appendChild(root);
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-    const close = () => { root.remove(); document.removeEventListener('keydown', esc, true); try { el.focus(); } catch {} };
+    const close = (viaPop) => {
+      root.remove(); document.removeEventListener('keydown', esc, true); dpCloser = null;
+      if (dpPushed && !viaPop) { dpPushed = false; histBack(); }
+      try { el.focus(); } catch {}
+    };
     document.addEventListener('keydown', esc, true);
+    history.pushState({ dp: 1 }, ''); dpPushed = true; dpCloser = close;
     const pick = (d) => { el.value = ymd(d); el.dispatchEvent(new Event('change', { bubbles: true })); close(); };
     const draw = () => {
       let ys = y - (((y % 12) + 12) % 12), body = '', title;
@@ -1583,7 +1620,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 13;
+  const APP_VERSION = 14;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
