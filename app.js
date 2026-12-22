@@ -59,7 +59,7 @@
 
   const state = {
     token: null, tokenExp: 0, tokenClient: null,
-    tab: 'home', shop: null, hidden: hiddenSet(), anniv: [], lastYear: { key: '', items: [] },
+    tab: 'home', shop: null, owner: store.get('ownerF') || '', hidden: hiddenSet(), anniv: [], lastYear: { key: '', items: [] },
     view: store.get('view') || 'week',
     anchor: new Date(), selDay: startOfDay(new Date()),
     calendars: [], events: [], holidays: new Map(),
@@ -143,27 +143,47 @@
       client_id: window.CONFIG.clientId,
       scope: SCOPES,
       callback: onToken,
-      error_callback: (e) => { if (e?.type !== 'popup_closed') console.warn(e); renderLogin(); },
+      error_callback: (e) => {
+        if (e?.type !== 'popup_closed') console.warn(e);
+        const wasSilent = state.silentBusy; state.silentBusy = false;
+        if (wasSilent && state.token && Date.now() < state.tokenExp) return; // 아직 쓸 수 있는 토큰이 있으면 화면 그대로
+        renderLogin();
+      },
     });
     const saved = Number(store.get('tokenExp') || 0);
     if (store.get('token') && saved > Date.now()) onToken({ access_token: store.get('token'), expires_at: saved });
-    else renderLogin();
+    else if (store.get('signedIn')) {
+      // 지난번에 로그인한 적이 있으면 먼저 조용히 다시 연결해 본다 (안 되면 버튼 화면)
+      renderMessage('다시 연결하는 중…', '잠시만 기다려 주세요');
+      silentToken();
+      setTimeout(() => { if (!state.token) renderLogin(); }, 6000);
+    } else renderLogin();
+  }
+  // 사용자가 누르지 않아도 구글 로그인을 조용히 갱신해 본다. 브라우저가 막으면 조용히 실패하고, 만료됐을 때만 버튼 화면이 나온다.
+  function silentToken() {
+    if (!state.tokenClient || state.silentBusy || !store.get('signedIn')) return;
+    state.silentBusy = true;
+    try { state.tokenClient.requestAccessToken({ prompt: 'none', login_hint: store.get('email') || undefined }); } catch { state.silentBusy = false; }
+    setTimeout(() => { state.silentBusy = false; }, 10000);
   }
   function requestToken() {
     state.tokenClient.requestAccessToken({ prompt: store.get('signedIn') ? '' : 'consent', login_hint: store.get('email') || undefined });
   }
   async function onToken(resp) {
-    if (resp.error) { renderLogin(); return; }
+    state.silentBusy = false;
+    if (resp.error) { if (!(state.token && Date.now() < state.tokenExp)) renderLogin(); return; }
+    const had = state.calendars && state.calendars.length;
     state.token = resp.access_token;
     state.tokenExp = resp.expires_at || Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000;
     store.set('signedIn', '1'); store.set('token', state.token); store.set('tokenExp', String(state.tokenExp));
+    if (had) { if (!sheetRoot.innerHTML) await loadRange(); else render(); return; } // 이미 열려 있던 화면은 그대로 두고 토큰만 교체
     try { await loadCalendars(); } catch (e) { if (e.message !== 'reauth') renderMessage('캘린더를 불러오지 못했어요', e.message); return; }
     await loadAnniv().catch(() => {});
     await loadRange();
   }
   function expire() { state.token = null; store.del('token'); store.del('tokenExp'); closeSheet(); renderLogin(); }
   async function api(path, { params, method = 'GET', body } = {}) {
-    if (!state.token || Date.now() > state.tokenExp) { expire(); throw new Error('reauth'); }
+    if (!state.token || Date.now() > state.tokenExp) { silentToken(); expire(); throw new Error('reauth'); }
     const url = new URL(API + path);
     Object.entries(params || {}).forEach(([k, v]) => url.searchParams.set(k, v));
     const r = await fetch(url, {
@@ -260,7 +280,8 @@
       location: e.location || '', recurring: !!e.recurringEventId,
     };
   }
-  function visibleEvents() { return state.events.filter(e => !state.hidden.has(e.cal.key)); }
+  const ownerOk = (e) => !state.owner || e.owner === state.owner || (state.owner !== '같이' && e.owner === '같이');
+  function visibleEvents() { return state.events.filter(e => !state.hidden.has(e.cal.key) && ownerOk(e)); }
   function eventsOn(day, all) {
     const s = startOfDay(day), e = addDays(s, 1);
     return (all ? state.events : visibleEvents()).filter(ev => ev.start < e && (ev.end > s || (+ev.end === +ev.start && sameDay(ev.start, s))));
@@ -273,7 +294,7 @@
     app.innerHTML = `<div class="center">
       <img src="icon-192.png" width="72" height="72" alt="" style="border-radius:18px">
       <h1>우리집 캘린더</h1>
-      <p>${again ? '보안을 위해 1시간마다 한 번 눌러 다시 연결해요.<br>' : ''}구글 계정으로 로그인하면 공유 캘린더<br>'우리 · 첫째 · 둘째' 일정을 보여드려요.${again ? '' : '<br><small>구글 권한 창에서 모든 항목을 체크해 주세요.</small>'}</p>
+      <p>${again ? '구글 보안 때문에 한동안 쓰지 않으면 다시 연결이 필요해요.<br>' : ''}구글 계정으로 로그인하면 공유 캘린더<br>'우리 · 첫째 · 둘째' 일정을 보여드려요.${again ? '' : '<br><small>구글 권한 창에서 모든 항목을 체크해 주세요.</small>'}</p>
       <button class="primary" id="login" style="margin-top:12px">${again ? '다시 연결' : '구글로 로그인'}</button>
     </div>`;
     document.getElementById('login').onclick = requestToken;
@@ -377,6 +398,7 @@
     let h = '';
     if (missing.length) h += `<div class="banner warn">구글 캘린더에서 ${missing.map(k => `'${k.name}'`).join(', ')} 캘린더를 찾지 못했어요. 공유 초대를 수락했는지 확인해 주세요.</div>`;
     if (state.error) h += `<div class="banner err">${esc(state.error)}</div>`;
+    if (state.owner || state.hidden.size) h += `<div class="banner">일부 일정만 보는 중이에요${state.owner ? ` · ${state.owner} 담당` : ''} <button class="text-btn" data-clearf type="button">모두 보기</button></div>`;
     return h;
   }
   function calScreen() {
@@ -395,6 +417,14 @@
       </div>
       ${h.isNow ? '' : '<button class="text-btn" id="today">오늘</button>'}
       <div class="legend" role="group" aria-label="보고 싶은 캘린더 고르기">${state.calendars.map(c => `<button class="lg" data-hide="${c.key}" aria-pressed="${!state.hidden.has(c.key)}"><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</button>`).join('')}</div>
+    </div>`;
+    const kids = state.calendars.filter(c => c.key !== 'us'), none = state.hidden.size === 0;
+    const only = (k) => state.hidden.size === kids.length - 1 && kids.length > 1 && !state.hidden.has(k) && !state.hidden.has('us');
+    html += `<div class="filters" role="group" aria-label="모아보기">
+      <button class="pill" data-kidonly="" aria-pressed="${none}">전체</button>
+      ${kids.length > 1 ? kids.map(c => `<button class="pill" data-kidonly="${c.key}" aria-pressed="${only(c.key)}">${esc(c.label)}만</button>`).join('') : ''}
+      <span class="sep" aria-hidden="true"></span>
+      ${['엄마', '아빠', '같이'].map(o => `<button class="pill" data-owner="${o}" aria-pressed="${state.owner === o}">${o} 담당</button>`).join('')}
     </div>`;
     html += bannerHtml();
     html += `<div class="${state.loading ? 'loading' : ''}">` +
@@ -535,6 +565,17 @@
     on('tab-more', openSettings);
     on('add', () => openEditor(null, { day: state.tab === 'cal' && state.view === 'month' ? state.selDay : null }));
     on('mic', () => openEditor(null, { day: state.tab === 'cal' && state.view === 'month' ? state.selDay : null, listen: true }));
+    app.querySelectorAll('[data-kidonly]').forEach(b => b.onclick = () => {
+      const k = b.dataset.kidonly;
+      state.hidden = new Set(k ? state.calendars.filter(c => c.key !== 'us' && c.key !== k).map(c => c.key) : []);
+      store.set('hidden', JSON.stringify([...state.hidden])); render();
+    });
+    app.querySelectorAll('[data-owner]').forEach(b => b.onclick = () => {
+      state.owner = state.owner === b.dataset.owner ? '' : b.dataset.owner; store.set('ownerF', state.owner); render();
+    });
+    app.querySelectorAll('[data-clearf]').forEach(b => b.onclick = () => {
+      state.owner = ''; state.hidden = new Set(); store.set('ownerF', ''); store.set('hidden', '[]'); render();
+    });
     app.querySelectorAll('[data-hide]').forEach(b => b.onclick = () => {
       const k = b.dataset.hide;
       if (state.hidden.has(k)) state.hidden.delete(k); else state.hidden.add(k);
@@ -1478,6 +1519,7 @@
         <div><button class="text-btn" id="s-vax">예방접종·영유아검진 일정 만들기</button></div>
         <div><button class="text-btn" id="s-csv">일정 백업 파일 받기 (엑셀용 CSV)</button></div>
       </div>
+      <div class="field"><span class="lbl">홈 화면에 앱처럼 추가</span><div class="hint" style="margin:0">크롬 오른쪽 위 ⋮ 메뉴 › '홈 화면에 추가'를 누르면 바탕화면에서 바로 열려요.</div></div>
       <div class="field"><span class="lbl">글자 크기</span><div class="pills" id="s-fs">${FONTS.map(([v, l]) => `<button class="pill" data-fs="${v}" aria-pressed="${settings.fs === v}">${l}</button>`).join('')}</div></div>
       <div class="field"><span class="lbl">이 폰을 쓰는 사람 (일정 '확인했어요' 표시에 쓰여요)</span><div class="pills" id="s-me">${['', '엄마', '아빠'].map(v => `<button class="pill" data-me="${v}" aria-pressed="${settings.me === v}">${v || '선택 안 함'}</button>`).join('')}</div></div>
       <div class="field"><span class="lbl">기본 알림 (이 폰에서 새로 등록하는 일정에 적용)</span>
@@ -1528,6 +1570,7 @@
 
   // 돌아오면, 그리고 1분마다 새로 읽기 (배우자가 추가한 일정 반영)
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && store.get('signedIn') && (!state.token || state.tokenExp - Date.now() < 300000)) silentToken();
     if (document.visibilityState === 'visible' && state.token && !sheetRoot.innerHTML && Date.now() - state.loadedAt > 30000) { if (state.tab === 'shop') loadShop().then(render).catch(() => {}); else loadRange(); }
   });
   setInterval(() => {
@@ -1535,10 +1578,12 @@
     if (state.tab === 'shop') { if (document.activeElement && document.activeElement.id === 'shop-in') return; loadShop().then(render).catch(() => {}); }
     else loadRange();
   }, 60000);
+  // 만료 5분 전부터 조용히 갱신 시도 (앱을 보고 있을 때만)
+  setInterval(() => { if (document.visibilityState === 'visible' && state.token && state.tokenExp - Date.now() < 300000) silentToken(); }, 30000);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 12;
+  const APP_VERSION = 13;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
