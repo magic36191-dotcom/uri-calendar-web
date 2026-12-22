@@ -325,7 +325,7 @@
   }
   function lunarDate(g, y) { return lunarToSolar(y, g.lm, g.ld, g.lp) || (g.lp && g.fb ? lunarToSolar(y, g.lm, g.ld, false) : null); }
   function lunarShared(g, date, home) {
-    return { kind: 'anniv', lunar: '1', lm: String(g.lm), ld: String(g.ld), grp: g.grp, origin: ymd(date), home: home ? '1' : '0', lp: g.lp ? '1' : '0', fb: g.fb ? '1' : '0', by: g.by ? String(g.by) : '' };
+    return { kind: 'anniv', lunar: '1', lm: String(g.lm), ld: String(g.ld), grp: g.grp, origin: ymd(date), home: home ? '1' : '0', lp: g.lp ? '1' : '0', fb: g.fb ? '1' : '0', by: g.by ? String(g.by) : '', kid: g.kid || '' };
   }
   function lunarAge(a) { const n = annivNext(a); return a.by && n ? n.getFullYear() - a.by : null; }
   function annivNext(a) {
@@ -627,14 +627,14 @@
         if (!e.start?.date) return;
         const dt = fromYmd(e.start.date);
         let g = groups.get(sh.grp);
-        if (!g) { g = { id: e.id, evs: [], title: e.summary || '기념일', lunar: true, lm: +sh.lm, ld: +sh.ld, lp: sh.lp === '1', fb: sh.fb === '1', by: sh.by ? +sh.by : null, grp: sh.grp, home: sh.home === '1', origin: dt }; groups.set(sh.grp, g); list.push(g); }
+        if (!g) { g = { id: e.id, evs: [], title: e.summary || '기념일', lunar: true, lm: +sh.lm, ld: +sh.ld, lp: sh.lp === '1', fb: sh.fb === '1', by: sh.by ? +sh.by : null, kid: sh.kid || null, grp: sh.grp, home: sh.home === '1', origin: dt }; groups.set(sh.grp, g); list.push(g); }
         g.evs.push({ id: e.id, date: dt }); if (dt < g.origin) g.origin = dt;
         return;
       }
       const m = plainText(e.description).match(new RegExp(ANNIV_RE.source));
       const o = sh.origin || (m && m[1]) || e.start?.date;
       if (!o) return;
-      list.push({ id: e.id, evs: [{ id: e.id, date: fromYmd(o) }], title: e.summary || '기념일', origin: fromYmd(o), home: sh.home === '1' });
+      list.push({ id: e.id, evs: [{ id: e.id, date: fromYmd(o) }], title: e.summary || '기념일', origin: fromYmd(o), kid: sh.kid || null, home: sh.home === '1' });
     });
     state.anniv = list.sort((a, b) => a.origin - b.origin);
     // 음력 기념일은 해마다 따로 만들어 두므로, 앞으로 2년 안에 끊기면 9년 뒤까지 채워 둔다
@@ -674,11 +674,11 @@
     } catch (e) { return; }
     if (state.tab === 'home' && !sheetRoot.innerHTML) render();
   }
-  function annivBody(name, date, home) {
+  function annivBody(name, date, home, kid) {
     return {
       summary: name, description: `[기념일 ${date}]`,
       start: { date }, end: { date: ymd(addDays(fromYmd(date), 1)) },
-      extendedProperties: { shared: { kind: 'anniv', origin: date, home: home ? '1' : '0' } },
+      extendedProperties: { shared: { kind: 'anniv', origin: date, home: home ? '1' : '0', kid: kid || '' } },
     };
   }
   function openAnniv() {
@@ -686,10 +686,11 @@
     if (!cal) { toast("'우리' 캘린더를 찾지 못했어요"); return; }
     const today = startOfDay(new Date());
     let editing = null, busy = false;
-    let lunarForm = false, pendName = null;
+    let lunarForm = false, pendName = null, kidForm = '';
+    const kidCals = state.calendars.filter(c => c.key !== 'us');
     const until = annivUntil;
     const chipFor = (a) => (a.home && !a.lunar) ? `${(dayDiff(a.origin, today) + 1).toLocaleString('ko-KR')}일째` : (until(a) === 0 ? 'D-Day' : `D-${until(a)}`);
-    const smallFor = (a) => a.lunar ? `음력 ${a.lp ? '윤' : ''}${a.lm}월 ${a.ld}일${a.by ? ' · ' + a.by + '년생' : ''}` : `${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}`;
+    const smallFor = (a) => (a.kid ? (state.calendars.find(c => c.key === a.kid) || { label: '' }).label + ' · ' : '') + (a.lunar ? `음력 ${a.lp ? '윤' : ''}${a.lm}월 ${a.ld}일${a.by ? ' · ' + a.by + '년생' : ''}` : `${a.origin.getFullYear()}.${a.origin.getMonth() + 1}.${a.origin.getDate()}`);
     const delAll = (a) => Promise.all(a.evs.map(x => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(x.id)}`, { method: 'DELETE' })));
     const opts = (from, to, sel) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option value="${n}" ${n === sel ? 'selected' : ''}>${n}</option>`).join('');
     const $ = id => document.getElementById(id);
@@ -704,6 +705,7 @@
           <button class="aname" data-edit="${esc(a.id)}"><span>${esc(a.title)}</span><small>${smallFor(a)}</small></button>
           <span class="chip">${chipFor(a)}</span></div>`).join('') : '<div class="empty">아직 기념일이 없어요</div>'}</div>
         <div class="field"><label for="an-name">${editing ? '기념일 수정' : '기념일 추가'}</label><input id="an-name" type="text" placeholder="예: 결혼기념일, 첫째 생일" value="${esc(pendName != null ? pendName : (editing ? editing.title : ''))}"></div>
+        ${kidCals.length ? `<div class="field"><span class="lbl">아이 생일이면 누구? (예방접종·검진 일정에 자동으로 써요)</span><div class="pills" id="an-kid">${[{ key: '', label: '해당 없음' }].concat(kidCals).map(c => `<button class="pill" type="button" data-kid="${c.key}" aria-pressed="${kidForm === c.key}">${esc(c.label)}</button>`).join('')}</div></div>` : ''}
         <label class="check"><input type="checkbox" id="an-lunar" ${lunarForm ? 'checked' : ''}>음력으로 해마다 (생일·제사)</label>
         ${lunarForm ? `<div class="row"><div class="field"><label for="an-lm">음력 월</label><select id="an-lm">${opts(1, 12, editing && editing.lunar ? editing.lm : 1)}</select></div><div class="field"><label for="an-ld">음력 일</label><select id="an-ld">${opts(1, 30, editing && editing.lunar ? editing.ld : 1)}</select></div></div><label class="check"><input type="checkbox" id="an-leap" ${editing && editing.lunar && editing.lp ? 'checked' : ''}>윤달 (윤달이 있는 해에만 표시)</label>
           <label class="check"><input type="checkbox" id="an-fb" ${editing && editing.lunar && editing.fb ? 'checked' : ''}>윤달이 없는 해에는 평달로 표시</label>
@@ -713,9 +715,10 @@
         <div class="actions">${editing ? '<button class="danger" id="an-del">삭제</button>' : ''}<button class="ghost" id="an-close">${editing ? '취소' : '닫기'}</button><button class="primary" id="an-save">${editing ? '저장' : '추가'}</button></div>
       </div></div>`;
       $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); };
+      if ($('an-kid')) $('an-kid').onclick = (e) => { const b = e.target.closest('[data-kid]'); if (!b) return; kidForm = b.dataset.kid; $('an-kid').querySelectorAll('[data-kid]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); };
       $('an-lunar').onchange = () => { pendName = $('an-name').value; lunarForm = $('an-lunar').checked; draw(); };
-      $('an-close').onclick = () => { if (editing) { editing = null; lunarForm = false; pendName = null; draw(); } else closeSheet(); };
-      sheetRoot.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editing = state.anniv.find(a => a.id === b.dataset.edit) || null; lunarForm = !!(editing && editing.lunar); pendName = null; draw(); });
+      $('an-close').onclick = () => { if (editing) { editing = null; lunarForm = false; kidForm = ''; pendName = null; draw(); } else closeSheet(); };
+      sheetRoot.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editing = state.anniv.find(a => a.id === b.dataset.edit) || null; lunarForm = !!(editing && editing.lunar); kidForm = (editing && editing.kid) || ''; pendName = null; draw(); });
       sheetRoot.querySelectorAll('[data-star]').forEach(b => b.onclick = async () => {
         if (busy) return; busy = true;
         const cur = state.anniv.find(a => a.id === b.dataset.star); if (!cur) { busy = false; return; }
@@ -723,7 +726,7 @@
         if (on && state.anniv.filter(a => a.home).length >= 3) { toast('홈에는 기념일을 3개까지 표시할 수 있어요'); busy = false; return; }
         const setHome = (a, v) => Promise.all(a.evs.map(x => api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(x.id)}`, { method: 'PATCH', body: { extendedProperties: { shared: a.lunar
           ? lunarShared(a, x.date, v)
-          : { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0' } } } })));
+          : { kind: 'anniv', origin: ymd(a.origin), home: v ? '1' : '0', kid: a.kid || '' } } } })));
         try { await setHome(cur, on); await done(on ? '홈 화면에 표시해요' : null); }
         catch (e) { if (e.message !== 'reauth') toast(e.message); }
         busy = false;
@@ -739,7 +742,7 @@
             const home = editing ? editing.home : !state.anniv.some(a => a.home);
             const grp = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
             const by = +$('an-by').value || null;
-            const g = { title: name, lm, ld, grp, lp: $('an-leap').checked, fb: $('an-fb').checked, by };
+            const g = { title: name, lm, ld, grp, lp: $('an-leap').checked, fb: $('an-fb').checked, by, kid: kidForm };
             $('an-save').textContent = '저장 중…';
             if (editing) await delAll(editing);
             let made = 0;
@@ -753,17 +756,17 @@
             if (!date) { toast('날짜를 골라 주세요'); busy = false; $('an-save').disabled = false; return; }
             if (editing && editing.lunar) {
               await delAll(editing);
-              const body = annivBody(name, date, editing.home); body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
+              const body = annivBody(name, date, editing.home, kidForm); body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
               await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
             } else if (editing) {
-              await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body: annivBody(name, date, editing.home) });
+              await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body: annivBody(name, date, editing.home, kidForm) });
             } else {
-              const body = annivBody(name, date, !state.anniv.some(a => a.home));
+              const body = annivBody(name, date, !state.anniv.some(a => a.home), kidForm);
               body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
               await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body });
             }
           }
-          editing = null; lunarForm = false; pendName = null; await done('저장했어요');
+          editing = null; lunarForm = false; kidForm = ''; pendName = null; await done('저장했어요');
         } catch (e) { if (e.message !== 'reauth') toast(e.message); $('an-save') && ($('an-save').disabled = false); }
         busy = false;
       };
@@ -1151,38 +1154,72 @@
     { m: 72, t: '일본뇌염 4차 (만 6세)' }, { m: 132, t: 'Tdap·일본뇌염 5차·HPV (만 11~12세)' },
   ];
   function addMonths(d, n) { const x = new Date(d.getFullYear(), d.getMonth() + n, 1); x.setDate(Math.min(d.getDate(), new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate())); return x; }
+  // 영유아 건강검진(국민건강보험공단 8차)·구강검진 시기: [차수, 시작, 끝]  (일 단위는 d, 나머지는 개월)
+  const CHECKUPS = [['1차', { d: 14 }, { d: 35 }, '생후 14~35일'], ['2차', 4, 6, '4~6개월'], ['3차', 9, 12, '9~12개월'], ['4차', 18, 24, '18~24개월'], ['5차', 30, 36, '30~36개월'], ['6차', 42, 48, '42~48개월'], ['7차', 54, 60, '54~60개월'], ['8차', 66, 71, '66~71개월']];
+  const ORALS = [['1차', 18, 29], ['2차', 30, 41], ['3차', 42, 53], ['4차', 54, 65]];
+  function birthOf(key) {
+    const a = state.anniv.find(x => x.kid === key); if (!a) return null;
+    if (!a.lunar) return a.origin;
+    return a.by ? lunarDate({ lm: a.lm, ld: a.ld, lp: a.lp, fb: a.fb }, a.by) : null;
+  }
   function openVax() {
     const kids = state.calendars.filter(c => c.key !== 'us');
     if (!kids.length) { toast('첫째·둘째 캘린더를 찾지 못했어요'); return; }
-    let kid = kids[0].key, rows = [];
+    let kid = kids[0].key, rows = [], linked = null;
+    const cats = { vax: true, chk: true, oral: true };
     const $ = id => document.getElementById(id);
     sheetRoot.innerHTML = `<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="vx-title">
-      <div class="grip"></div><h2 id="vx-title">예방접종 일정 만들기</h2>
-      <div class="note">질병관리청 표준예방접종일정표를 요약한 참고용이에요. 실제 시기·백신 종류(혼합백신 여부 등)는 소아과나 예방접종도우미(nip.kdca.go.kr)에서 꼭 확인하세요. 지난 접종은 빼고, 앞으로 남은 것만 종일 일정으로 만들어요.</div>
+      <div class="grip"></div><h2 id="vx-title">예방접종·영유아검진 일정</h2>
+      <div class="note">질병관리청 표준예방접종일정표와 국민건강보험공단 영유아 건강·구강검진 시기를 요약한 참고용이에요. 실제 시기·백신 종류는 소아과에서 꼭 확인하세요. 지난 것은 빼고 앞으로 남은 것만 종일 일정으로 만들어요. 검진은 받을 수 있는 기간 전체가 막대로 표시돼요.</div>
       <div class="field"><span class="lbl">아이</span><div class="pills" id="vx-kid">${kids.map(c => `<button class="pill" data-kid="${c.key}" aria-pressed="${kid === c.key}"><i class="dot" style="background:${c.color}"></i>${esc(c.label)}</button>`).join('')}</div></div>
-      <div class="field"><label for="vx-birth">생일(양력)</label><input id="vx-birth" type="date"></div>
+      <div class="field"><label for="vx-birth">생일(양력)</label><input id="vx-birth" type="date"><div class="hint" id="vx-src" style="margin-top:4px"></div></div>
+      <label class="check" id="vx-saveb-wrap" hidden><input type="checkbox" id="vx-saveb" checked>이 생일을 기념일로도 저장 (다음부터 자동)</label>
+      <div class="field"><span class="lbl">만들 일정</span><div class="pills" id="vx-cats">${[['vax', '예방접종'], ['chk', '영유아 건강검진'], ['oral', '구강검진']].map(([k, l]) => `<button class="pill" data-cat="${k}" aria-pressed="true">${l}</button>`).join('')}</div></div>
       <div id="vx-list" role="status"></div>
       <div class="actions"><button class="ghost" id="vx-close">닫기</button><button class="primary" id="vx-save" disabled>등록</button></div></div></div>`;
     const today = startOfDay(new Date());
-    const draw = () => {
-      const b = $('vx-birth').value;
-      rows = b ? VAX.map(v => ({ v, date: addDays(addMonths(fromYmd(b), v.m), v.d || 0), on: true })).filter(r => r.date >= today) : [];
-      $('vx-list').innerHTML = !b ? '<div class="empty">생일을 고르면 앞으로 남은 접종이 나와요</div>' : rows.length ? rows.map((r, i) => `<label class="check" style="align-items:flex-start"><input type="checkbox" data-r="${i}" checked><span><b>${esc(r.v.t)}</b><br><small style="color:var(--muted)">${md(r.date)} ${r.date.getFullYear()}</small></span></label>`).join('') : '<div class="empty">남은 접종이 없어요</div>';
-      $('vx-save').disabled = !rows.length; $('vx-list').querySelectorAll('[data-r]').forEach(x => x.onchange = () => { rows[+x.dataset.r].on = x.checked; const n = rows.filter(r => r.on).length; $('vx-save').disabled = !n; $('vx-save').textContent = n ? `${n}개 등록` : '등록'; });
-      if (rows.length) $('vx-save').textContent = `${rows.length}개 등록`;
+    const win = (b, x, y) => typeof x === 'object' ? [addDays(b, x.d), addDays(b, y.d)] : [addMonths(b, x), addDays(addMonths(b, y + 1), -1)];
+    const pickKid = () => {
+      linked = birthOf(kid);
+      if (linked) $('vx-birth').value = ymd(linked);
+      $('vx-src').textContent = linked ? '기념일에 등록된 생일을 가져왔어요' : '아직 등록된 생일이 없어요';
+      $('vx-saveb-wrap').hidden = !!linked;
+      draw();
     };
-    $('vx-birth').onchange = draw; $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); }; $('vx-close').onclick = closeSheet;
-    $('vx-kid').onclick = (e) => { const b = e.target.closest('[data-kid]'); if (!b) return; kid = b.dataset.kid; $('vx-kid').querySelectorAll('[data-kid]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); };
+    const draw = () => {
+      const b = $('vx-birth').value, bd = b ? fromYmd(b) : null;
+      rows = [];
+      if (bd) {
+        if (cats.vax) VAX.forEach(v => { const d = addDays(addMonths(bd, v.m), v.d || 0); rows.push({ t: '💉 ' + v.t, s: d, e: d, desc: '질병관리청 표준예방접종일정표 참고. 실제 시기는 소아과에서 확인하세요.', on: true }); });
+        if (cats.chk) CHECKUPS.forEach(([n, x, y, label]) => { const [s0, e0] = win(bd, x, y); rows.push({ t: `🩺 영유아 건강검진 ${n} (${label.includes('생후') ? label : '생후 ' + label})`, s: s0, e: e0, desc: `검진 가능 기간 ${md(s0)} ${s0.getFullYear()} – ${md(e0)} ${e0.getFullYear()}. 국민건강보험공단 영유아 건강검진 기준 참고용이에요.`, on: true }); });
+        if (cats.oral) ORALS.forEach(([n, x, y]) => { const [s0, e0] = win(bd, x, y); rows.push({ t: `🦷 영유아 구강검진 ${n} (생후 ${x}~${y}개월)`, s: s0, e: e0, desc: `검진 가능 기간 ${md(s0)} ${s0.getFullYear()} – ${md(e0)} ${e0.getFullYear()}. 국민건강보험공단 영유아 구강검진 기준 참고용이에요.`, on: true }); });
+        rows = rows.filter(r => r.e >= today).sort((p, q) => p.s - q.s);
+      }
+      $('vx-list').innerHTML = !b ? '<div class="empty">생일을 고르면 앞으로 남은 일정이 나와요</div>' : rows.length ? rows.map((r, i) => `<label class="check" style="align-items:flex-start;height:auto;padding:6px 0"><input type="checkbox" data-r="${i}" checked><span><b>${esc(r.t)}</b><br><small style="color:var(--muted)">${+r.s === +r.e ? `${md(r.s)} ${r.s.getFullYear()}` : `${md(r.s)} ${r.s.getFullYear()} – ${md(r.e)} ${r.e.getFullYear()}`}</small></span></label>`).join('') : '<div class="empty">남은 일정이 없어요</div>';
+      const upd = () => { const n = rows.filter(r => r.on).length; $('vx-save').disabled = !n; $('vx-save').textContent = n ? `${n}개 등록` : '등록'; };
+      $('vx-list').querySelectorAll('[data-r]').forEach(x => x.onchange = () => { rows[+x.dataset.r].on = x.checked; upd(); });
+      upd();
+    };
+    $('vx-birth').onchange = () => { $('vx-src').textContent = ''; draw(); };
+    $('scrim').onclick = (e) => { if (e.target.id === 'scrim') closeSheet(); }; $('vx-close').onclick = closeSheet;
+    $('vx-kid').onclick = (e) => { const b = e.target.closest('[data-kid]'); if (!b) return; kid = b.dataset.kid; $('vx-kid').querySelectorAll('[data-kid]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); $('vx-birth').value = ''; pickKid(); };
+    $('vx-cats').onclick = (e) => { const b = e.target.closest('[data-cat]'); if (!b) return; cats[b.dataset.cat] = !cats[b.dataset.cat]; b.setAttribute('aria-pressed', String(cats[b.dataset.cat])); draw(); };
     $('vx-save').onclick = async () => {
       const cal = state.calendars.find(c => c.key === kid), todo = rows.filter(r => r.on); if (!cal || !todo.length) return;
       $('vx-save').disabled = true; let ok = 0;
+      if (!linked && $('vx-saveb').checked && usCal()) {
+        try {
+          const body = annivBody(`${cal.label} 생일`, $('vx-birth').value, false, kid); body.recurrence = ['RRULE:FREQ=YEARLY']; body.reminders = annivReminders();
+          await api(`/calendars/${encodeURIComponent(usCal().id)}/events`, { method: 'POST', body }); await loadAnniv().catch(() => {});
+        } catch (e) { if (e.message === 'reauth') return; toast(e.message); }
+      }
       for (const r of todo) {
-        const date = ymd(r.date), body = { summary: '💉 ' + r.v.t, description: '질병관리청 표준예방접종일정표 참고. 실제 시기는 소아과에서 확인하세요.', start: { date }, end: { date: ymd(addDays(r.date, 1)) }, reminders: annivReminders() };
+        const body = { summary: r.t, description: r.desc, start: { date: ymd(r.s) }, end: { date: ymd(addDays(r.e, 1)) }, reminders: annivReminders() };
         try { await api(`/calendars/${encodeURIComponent(cal.id)}/events`, { method: 'POST', body }); ok++; $('vx-save').textContent = `${ok}/${todo.length}…`; } catch (e) { if (e.message === 'reauth') return; toast(e.message); break; }
       }
-      closeSheet(); toast(`${ok}개 접종 일정을 만들었어요`); loadRange();
+      closeSheet(); toast(`${ok}개 일정을 만들었어요`); loadRange();
     };
-    draw();
+    pickKid();
   }
 
   // ================= 빈 시간 찾기 =================
@@ -1372,7 +1409,7 @@
       <div class="field"><span class="lbl">도구</span>
         <div><button class="text-btn" id="s-bulk">여러 일정 붙여넣기 (카톡·학사일정)</button></div>
         <div><button class="text-btn" id="s-free">빈 시간 찾기</button></div>
-        <div><button class="text-btn" id="s-vax">예방접종 일정 만들기</button></div>
+        <div><button class="text-btn" id="s-vax">예방접종·영유아검진 일정 만들기</button></div>
         <div><button class="text-btn" id="s-csv">일정 백업 파일 받기 (엑셀용 CSV)</button></div>
       </div>
       <div class="field"><span class="lbl">글자 크기</span><div class="pills" id="s-fs">${FONTS.map(([v, l]) => `<button class="pill" data-fs="${v}" aria-pressed="${settings.fs === v}">${l}</button>`).join('')}</div></div>
@@ -1435,7 +1472,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 10;
+  const APP_VERSION = 11;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
