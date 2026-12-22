@@ -779,6 +779,72 @@
     draw();
   }
 
+  // ================= 날짜 고르기 (연도·월을 눌러 바로 넘기는 달력) =================
+  function dateLabel(v) { const d = fromYmd(v); return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 (${DOW[d.getDay()]})`; }
+  function enhanceDates(root) {
+    const nat = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    root.querySelectorAll('input[type=date]').forEach(el => {
+      let v = el.value || '';
+      const show = () => nat.set.call(el, v ? dateLabel(v) : '');
+      el.type = 'text'; el.readOnly = true; el.setAttribute('inputmode', 'none'); el.placeholder = '날짜 고르기'; el.classList.add('datebtn');
+      Object.defineProperty(el, 'value', { get() { return v; }, set(x) { v = x || ''; show(); }, configurable: true });
+      show();
+      el.addEventListener('click', () => openDatePicker(el));
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDatePicker(el); } });
+    });
+  }
+  new MutationObserver(() => enhanceDates(sheetRoot)).observe(sheetRoot, { childList: true, subtree: true });
+  function openDatePicker(el) {
+    if (document.querySelector('.dp-scrim')) return;
+    const cur = el.value ? fromYmd(el.value) : null, min = el.min ? fromYmd(el.min) : null, today = startOfDay(new Date());
+    const base = cur || (min && min > today ? min : today);
+    let y = base.getFullYear(), m = base.getMonth(), view = 'day';
+    const root = document.createElement('div'); root.className = 'dp-scrim'; document.body.appendChild(root);
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const close = () => { root.remove(); document.removeEventListener('keydown', esc, true); try { el.focus(); } catch {} };
+    document.addEventListener('keydown', esc, true);
+    const pick = (d) => { el.value = ymd(d); el.dispatchEvent(new Event('change', { bubbles: true })); close(); };
+    const draw = () => {
+      let ys = y - (((y % 12) + 12) % 12), body = '', title;
+      if (view === 'day') {
+        const first = new Date(y, m, 1), start = addDays(first, -first.getDay());
+        body = `<div class="dp-dow">${DOW.map((d, i) => `<span class="${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${d}</span>`).join('')}</div><div class="dp-days">` +
+          Array.from({ length: 42 }, (_, i) => {
+            const d = addDays(start, i), off = d.getMonth() !== m, dis = min && d < min;
+            return `<button type="button" class="dp-d ${off ? 'off' : ''} ${sameDay(d, today) ? 'today' : ''} ${cur && sameDay(d, cur) ? 'sel' : ''}" data-d="${ymd(d)}" ${dis ? 'disabled' : ''}>${d.getDate()}</button>`;
+          }).join('') + '</div>';
+        title = `<button type="button" data-view="year">${y}년 ▾</button><button type="button" data-view="month">${m + 1}월 ▾</button>`;
+      } else if (view === 'year') {
+        body = '<div class="dp-grid">' + Array.from({ length: 12 }, (_, i) => ys + i).map(n => `<button type="button" class="dp-c ${n === base.getFullYear() ? 'sel' : ''}" data-y="${n}">${n}</button>`).join('') + '</div>';
+        title = `<span>${ys} – ${ys + 11}년</span>`;
+      } else {
+        body = '<div class="dp-grid">' + Array.from({ length: 12 }, (_, i) => i).map(n => `<button type="button" class="dp-c ${n === base.getMonth() && y === base.getFullYear() ? 'sel' : ''}" data-m="${n}">${n + 1}월</button>`).join('') + '</div>';
+        title = `<button type="button" data-view="year">${y}년 ▾</button>`;
+      }
+      root.innerHTML = `<div class="dp" role="dialog" aria-modal="true" aria-label="날짜 고르기">
+        <div class="dp-head">${view === 'day' ? '<button type="button" data-nav="-12" aria-label="1년 전">«</button>' : ''}<button type="button" data-nav="-1" aria-label="이전">‹</button><div class="dp-title">${title}</div><button type="button" data-nav="1" aria-label="다음">›</button>${view === 'day' ? '<button type="button" data-nav="12" aria-label="1년 후">»</button>' : ''}</div>
+        ${body}
+        <div class="dp-foot"><button type="button" data-today>오늘</button>${el.hasAttribute('data-clear') ? '<button type="button" data-clr>지우기</button>' : ''}<button type="button" data-close>닫기</button></div></div>`;
+    };
+    root.onclick = (e) => {
+      if (e.target === root) { close(); return; }
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.nav) {
+        const n = +b.dataset.nav;
+        if (view === 'day') { const d = new Date(y, m + n, 1); y = d.getFullYear(); m = d.getMonth(); }
+        else if (view === 'month') y += n; else y += n * 12;
+        draw();
+      } else if (b.dataset.view) { view = b.dataset.view; draw(); }
+      else if (b.dataset.y) { y = +b.dataset.y; view = 'month'; draw(); }
+      else if (b.dataset.m) { m = +b.dataset.m; view = 'day'; draw(); }
+      else if (b.dataset.d) pick(fromYmd(b.dataset.d));
+      else if ('today' in b.dataset) pick(min && today < min ? min : today);
+      else if ('clr' in b.dataset) { el.value = ''; el.dispatchEvent(new Event('change', { bubbles: true })); close(); }
+      else if ('close' in b.dataset) close();
+    };
+    draw();
+  }
+
   // ================= 등록 / 수정 시트 =================
   let recog = null;
   function closeSheet() { if (recog) { try { recog.abort(); } catch {} recog = null; } sheetRoot.innerHTML = ''; }
@@ -832,7 +898,7 @@
         ${isNew ? `<div class="field"><span class="lbl">반복 (방과후·학원 같은 정해진 시간표)</span>
           <div class="pills" id="f-rep">${[['', '안 함'], ['d', '매일'], ['w', '매주'], ['m', '매월']].map(([k, l]) => `<button class="pill" type="button" data-rep="${k}" aria-pressed="${k === ''}">${l}</button>`).join('')}</div>
           <div class="pills" id="f-repdays" hidden aria-label="반복 요일">${DOW.slice(1).concat(DOW[0]).map((l, i) => `<button class="pill" type="button" data-wd="${i}" aria-pressed="false">${l}</button>`).join('')}</div>
-          <div class="field" id="f-repend-wrap" hidden><label for="f-repend">반복 끝나는 날 (비우면 계속)</label><input id="f-repend" type="date"></div></div>` : ''}
+          <div class="field" id="f-repend-wrap" hidden><label for="f-repend">반복 끝나는 날 (비우면 계속)</label><input id="f-repend" type="date" data-clear></div></div>` : ''}
         <div><button class="text-btn" id="saveTpl" type="button">★ 자주 쓰는 일정으로 저장</button></div>
         ${isNew ? `<div class="note" id="remind-note"></div>` : ''}
         <div class="actions">
@@ -1472,7 +1538,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
 
   // 새 버전이 올라오면 저절로 새로고침 (폰 브라우저의 옛 화면 캐시 방지)
-  const APP_VERSION = 11;
+  const APP_VERSION = 12;
   async function checkVersion() {
     try {
       const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
