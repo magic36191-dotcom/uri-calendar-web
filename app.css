@@ -169,3 +169,11 @@ header h1.brand { font-size: 20px; }
 .sheet .day h2 { font-size: 14px; }
 
 .field select { height: 46px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--input-line); background: var(--card); font-size: 15px; width: 100%; }
+
+.shopform { display: flex; gap: 8px; }
+.shopform input { flex: 1; min-width: 0; height: 46px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--input-line); background: var(--card); font-size: 15px; }
+.shopform .primary { width: 84px; flex: none; white-space: nowrap; }
+.shoprow { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--input-line); }
+.shoprow .check { flex: 1; min-width: 0; }
+.shoprow .done { text-decoration: line-through; color: var(--muted); }
+.shoprow .x { width: 44px; height: 44px; border: 0; background: none; font-size: 22px; color: var(--muted); cursor: pointer; }
